@@ -60,6 +60,19 @@ const api = {
     if (!isTauri) return null;
     return tauriInvoke('set_menubar_display', { enabled });
   },
+  async setMenubarMode(mode, symbol) {
+    if (!isTauri) return null;
+    await tauriInvoke('set_menubar_mode', { mode });
+    return tauriInvoke('set_menubar_symbol', { symbol: symbol || '' });
+  },
+  async getMenubarSettings() {
+    if (!isTauri) return null;
+    const [mode, symbol] = await Promise.all([
+      tauriInvoke('get_menubar_mode'),
+      tauriInvoke('get_menubar_symbol'),
+    ]);
+    return { mode, symbol };
+  },
   async getAppVersion() {
     if (!isTauri) return 'web-preview';
     return tauriInvoke('get_app_version');
@@ -117,6 +130,8 @@ const state = {
   theme: localStorage.getItem('sb-theme') || 'dark',
   rates: { ...DEFAULT_RATES },
   currencyMode: localStorage.getItem('sb-currency') || 'cny', // cny = 统一换算人民币；local = 本币显示
+  menuMode: localStorage.getItem('sb-menu-mode') || 'rotate', // fixed = 固定单只；rotate = 轮转
+  menuSymbol: '', // 固定模式下选中的股票 symbol
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -521,6 +536,27 @@ $$('#currencySeg .seg').forEach(seg => seg.addEventListener('click', () => {
   renderList(); renderSummary();
 }));
 
+// 菜单栏模式：固定 / 轮转
+function applyMenuModeUI(mode) {
+  const row = $('#fixedSymbolRow');
+  if (row) row.style.display = mode === 'fixed' ? '' : 'none';
+}
+$$('#menuModeSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  $$('#menuModeSeg .seg').forEach(s => s.classList.remove('active'));
+  seg.classList.add('active');
+  state.menuMode = seg.dataset.value;
+  localStorage.setItem('sb-menu-mode', state.menuMode);
+  applyMenuModeUI(state.menuMode);
+}));
+// 填充固定股票下拉框
+function fillFixedSymbolSelect(selected) {
+  const sel = $('#fixedSymbolSelect');
+  if (!sel) return;
+  sel.innerHTML = state.stocks.map(s =>
+    `<option value="${s.symbol}" ${s.symbol === selected ? 'selected' : ''}>${s.name} (${s.symbol})</option>`
+  ).join('');
+}
+
 // Agent API 地址一键复制
 $('#apiCopyBtn')?.addEventListener('click', async () => {
   const url = 'http://127.0.0.1:8371';
@@ -542,10 +578,15 @@ $('#saveSettingsBtn')?.addEventListener('click', async () => {
   setupAutoRefresh(sec);
   const menubarOn = $('#menuBarSwitch')?.checked ?? true;
   const launchOn = $('#launchSwitch')?.checked ?? false;
+  const fixedSymbol = $('#fixedSymbolSelect')?.value || '';
   localStorage.setItem('sb-menubar', String(menubarOn));
   localStorage.setItem('sb-launch', String(launchOn));
-  // 通知后端切换菜单栏行情显示
-  try { await api.setMenubarDisplay(menubarOn); } catch (e) { /* Web 预览忽略 */ }
+  localStorage.setItem('sb-menu-symbol', fixedSymbol);
+  // 通知后端：显示开关 + 模式（固定/轮转）
+  try {
+    await api.setMenubarDisplay(menubarOn);
+    await api.setMenubarMode(state.menuMode, fixedSymbol);
+  } catch (e) { /* Web 预览忽略 */ }
   closeModal('settingsModal');
   toast(`设置已保存 · 每 ${sec} 秒自动刷新`);
 });
@@ -687,6 +728,24 @@ function setupTrayListeners() {
   });
   // 托盘菜单「刷新行情」
   listen('tray-refresh', () => refreshQuotes({ spinBtn: true }));
+  // Agent 通过 HTTP API 修改持仓后，重新拉取列表并刷新界面
+  listen('portfolio-changed', async () => {
+    try {
+      const saved = await api.listStocks();
+      if (saved && saved.length) {
+        state.stocks = saved.map(s => ({
+          symbol: s.symbol, name: s.name,
+          market: (s.market || 'US').toLowerCase().startsWith('cn') ? 'cn'
+                : (s.market || 'US').toLowerCase().startsWith('hk') ? 'hk' : 'us',
+          price: 0, change: 0, cost: s.cost || 0, shares: s.shares || 0, session: '',
+        }));
+        const quotes = await api.fetchQuotes(saved);
+        if (quotes) mergeQuotes(quotes);
+        renderList(); renderSummary();
+        toast('持仓已由 Agent 更新');
+      }
+    } catch (e) { /* 忽略 */ }
+  });
 }
 
 // ---------- 初始化 ----------
@@ -718,6 +777,13 @@ async function init() {
   if ($('#refreshSelect')) $('#refreshSelect').value = savedSec;
   if ($('#menuBarSwitch')) $('#menuBarSwitch').checked = localStorage.getItem('sb-menubar') !== 'false';
   if ($('#launchSwitch')) $('#launchSwitch').checked = localStorage.getItem('sb-launch') === 'true';
+  // 菜单栏模式还原（后端为准，localStorage 兜底）
+  const menuSettings = await api.getMenubarSettings();
+  state.menuMode = menuSettings?.mode || state.menuMode;
+  state.menuSymbol = menuSettings?.symbol || localStorage.getItem('sb-menu-symbol') || '';
+  $$('#menuModeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.menuMode));
+  applyMenuModeUI(state.menuMode);
+  fillFixedSymbolSelect(state.menuSymbol);
   setupAutoRefresh(autoRefreshSec);
   setupTrayListeners();
   // 时钟每秒更新改为 30 秒（够用且省资源）

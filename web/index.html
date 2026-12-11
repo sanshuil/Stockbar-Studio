@@ -172,6 +172,17 @@
           <label class="switch"><input type="checkbox" id="menuBarSwitch" checked><span class="slider"></span></label>
         </div>
         <div class="setting-row">
+          <div class="setting-info"><strong>菜单栏模式</strong><span>固定看一只，或轮转全部自选股</span></div>
+          <div class="segmented" id="menuModeSeg">
+            <button class="seg" data-value="fixed">固定</button>
+            <button class="seg active" data-value="rotate">轮转</button>
+          </div>
+        </div>
+        <div class="setting-row" id="fixedSymbolRow" style="display:none">
+          <div class="setting-info"><strong>固定股票</strong><span>选择菜单栏常驻显示哪只</span></div>
+          <select class="select-input" id="fixedSymbolSelect"></select>
+        </div>
+        <div class="setting-row">
           <div class="setting-info"><strong>开盘自启</strong><span>登录 macOS 时自动启动</span></div>
           <label class="switch"><input type="checkbox" id="launchSwitch"><span class="slider"></span></label>
         </div>

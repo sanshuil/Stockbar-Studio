@@ -17,6 +17,12 @@ pub struct AppState {
     file_path: PathBuf,
     /// 是否在系统菜单栏显示实时行情（前端设置项联动，默认开启）。
     menubar_display: AtomicBool,
+    /// 菜单栏显示模式："fixed" 固定单只 / "rotate" 轮转所有自选股。
+    menubar_mode: Mutex<String>,
+    /// 固定模式下显示哪只股票（symbol）；空表示自动选第一只持仓股。
+    menubar_symbol: Mutex<String>,
+    /// 轮转模式下的当前索引。
+    rotate_index: Mutex<usize>,
 }
 
 impl AppState {
@@ -31,6 +37,9 @@ impl AppState {
                 stocks: Mutex::new(defaults.clone()),
                 file_path,
                 menubar_display: AtomicBool::new(true),
+                menubar_mode: Mutex::new("rotate".to_string()),
+                menubar_symbol: Mutex::new(String::new()),
+                rotate_index: Mutex::new(0),
             };
             if let Err(e) = state.persist(&defaults) {
                 warn!("写入默认股票列表失败: {}", e);
@@ -43,6 +52,9 @@ impl AppState {
             stocks: Mutex::new(stocks),
             file_path,
             menubar_display: AtomicBool::new(true),
+            menubar_mode: Mutex::new("rotate".to_string()),
+            menubar_symbol: Mutex::new(String::new()),
+            rotate_index: Mutex::new(0),
         }
     }
 
@@ -62,6 +74,52 @@ impl AppState {
     /// 设置菜单栏行情显示开关。
     pub fn set_menubar_display(&self, enabled: bool) {
         self.menubar_display.store(enabled, Ordering::Relaxed);
+    }
+
+    // ---------- 菜单栏显示模式（固定 / 轮转） ----------
+
+    /// 当前显示模式："fixed" 或 "rotate"。
+    pub fn menubar_mode(&self) -> String {
+        self.menubar_mode
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| "rotate".to_string())
+    }
+
+    /// 设置显示模式。
+    pub fn set_menubar_mode(&self, mode: &str) {
+        if let Ok(mut m) = self.menubar_mode.lock() {
+            *m = if mode == "fixed" { "fixed".to_string() } else { "rotate".to_string() };
+        }
+    }
+
+    /// 固定模式下指定的股票 symbol（空 = 自动选第一只持仓股）。
+    pub fn menubar_symbol(&self) -> String {
+        self.menubar_symbol
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// 设置固定显示的股票 symbol。
+    pub fn set_menubar_symbol(&self, symbol: &str) {
+        if let Ok(mut s) = self.menubar_symbol.lock() {
+            *s = symbol.to_string();
+        }
+    }
+
+    /// 轮转模式下取下一只股票的索引（自增并回绕）。
+    pub fn next_rotate_index(&self, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        if let Ok(mut idx) = self.rotate_index.lock() {
+            let current = *idx % len;
+            *idx = (*idx + 1) % len;
+            current
+        } else {
+            0
+        }
     }
 
     /// 添加股票；symbol 重复时返回错误。

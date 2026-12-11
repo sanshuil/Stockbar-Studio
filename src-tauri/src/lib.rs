@@ -42,6 +42,10 @@ pub fn run() {
             commands::get_app_version,
             commands::set_menubar_display,
             commands::get_menubar_display,
+            commands::set_menubar_mode,
+            commands::get_menubar_mode,
+            commands::set_menubar_symbol,
+            commands::get_menubar_symbol,
         ])
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
@@ -189,7 +193,7 @@ fn spawn_menubar_refresh(app: AppHandle, tray: TrayIcon<Wry>) {
                     continue;
                 }
             };
-            let text = menubar_text(&stocks, &quotes);
+            let text = menubar_text(&stocks, &quotes, &app.state::<AppState>());
 
             // 同步重建托盘菜单：顶部显示持仓汇总，每只股票带实时涨跌。
             let summary_text = commands::get_summary(quotes.clone(), stocks.clone());
@@ -224,12 +228,36 @@ fn clear_title(tray: &TrayIcon<Wry>, last_text: &mut String) {
 /// 主人要求简洁：只显示「股票简称 + 涨跌幅」，如 `英伟达 -5.46%`，不含价格。
 /// 名称超过 4 个字符时截断（如「恒生科技ETF华泰柏瑞」→「恒生科技」），避免挤爆菜单栏。
 /// 无任何行情时返回空串（隐藏文字）。
-fn menubar_text(stocks: &[Stock], quotes: &[Quote]) -> String {
+fn menubar_text(stocks: &[Stock], quotes: &[Quote], state: &AppState) -> String {
     let quote_of = |stock: &Stock| quotes.iter().find(|quote| quote.symbol == stock.symbol);
-    let picked = stocks
-        .iter()
-        .find(|stock| stock.cost > 0.0 && stock.shares > 0.0 && quote_of(stock).is_some())
-        .or_else(|| stocks.iter().find(|stock| quote_of(stock).is_some()));
+    let mode = state.menubar_mode();
+    let picked = if mode == "fixed" {
+        // 固定模式：优先用户指定的 symbol；未指定则第一只持仓股
+        let symbol = state.menubar_symbol();
+        if symbol.is_empty() {
+            stocks
+                .iter()
+                .find(|stock| stock.cost > 0.0 && stock.shares > 0.0 && quote_of(stock).is_some())
+                .or_else(|| stocks.iter().find(|stock| quote_of(stock).is_some()))
+        } else {
+            stocks
+                .iter()
+                .find(|stock| stock.symbol == symbol && quote_of(stock).is_some())
+                .or_else(|| stocks.iter().find(|stock| quote_of(stock).is_some()))
+        }
+    } else {
+        // 轮转模式：每 10 秒切到下一只（仅轮转有行情的股票）
+        let with_quotes: Vec<&Stock> = stocks
+            .iter()
+            .filter(|stock| quote_of(stock).is_some())
+            .collect();
+        if with_quotes.is_empty() {
+            None
+        } else {
+            let idx = state.next_rotate_index(with_quotes.len());
+            Some(with_quotes[idx])
+        }
+    };
     match picked {
         Some(stock) => {
             let quote = quote_of(stock).expect("picked stock 必有对应行情");

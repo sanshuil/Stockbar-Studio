@@ -174,6 +174,30 @@ pub fn get_menubar_display(state: State<'_, AppState>) -> bool {
     state.menubar_display()
 }
 
+/// 设置菜单栏显示模式：fixed（固定单只）/ rotate（轮转所有自选股）。
+#[tauri::command]
+pub fn set_menubar_mode(state: State<'_, AppState>, mode: String) {
+    state.set_menubar_mode(&mode);
+}
+
+/// 读取菜单栏显示模式。
+#[tauri::command]
+pub fn get_menubar_mode(state: State<'_, AppState>) -> String {
+    state.menubar_mode()
+}
+
+/// 设置固定模式下显示的股票 symbol（空字符串 = 自动选第一只持仓股）。
+#[tauri::command]
+pub fn set_menubar_symbol(state: State<'_, AppState>, symbol: String) {
+    state.set_menubar_symbol(&symbol);
+}
+
+/// 读取固定模式下的股票 symbol。
+#[tauri::command]
+pub fn get_menubar_symbol(state: State<'_, AppState>) -> String {
+    state.menubar_symbol()
+}
+
 fn market_code(market: &Market) -> &'static str {
     match market {
         Market::CN => "cn",

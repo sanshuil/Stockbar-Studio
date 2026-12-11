@@ -9,15 +9,20 @@
 
 ## 端点一览
 
-| 端点 | 说明 |
-|---|---|
-| `GET /health` | 健康检查 |
-| `GET /api/stocks` | 自选股列表（含成本、股数） |
-| `GET /api/quotes` | 所有自选股实时行情 |
-| `GET /api/portfolio` | 持仓汇总（市值、浮盈、日盈亏） |
-| `GET /api/rates` | 实时汇率（USD/CNY、HKD/CNY） |
-| `GET /api/chart?symbol=us_aapl` | 个股分时数据 |
-| `GET /api/search?q=苹果` | 搜索股票 |
+| 方法 | 端点 | 说明 |
+|---|---|---|
+| GET | `/health` | 健康检查 |
+| GET | `/api/stocks` | 自选股列表（含成本、股数） |
+| GET | `/api/quotes` | 所有自选股实时行情 |
+| GET | `/api/portfolio` | 持仓汇总（市值、浮盈、日盈亏） |
+| GET | `/api/rates` | 实时汇率（USD/CNY、HKD/CNY） |
+| GET | `/api/chart?symbol=us_aapl` | 个股分时数据 |
+| GET | `/api/search?q=苹果` | 搜索股票 |
+| **POST** | `/api/position` | **修改持仓**（成本价、股数） |
+| **POST** | `/api/stocks` | **添加自选股**（可同时带持仓） |
+| **POST** | `/api/stocks/remove` | **删除自选股** |
+
+> 写操作成功后会即时同步到 App 界面（无需重启），并持久化到本地 `stocks.json`。
 
 ## 示例
 
@@ -77,3 +82,28 @@ curl 'http://127.0.0.1:8371/api/search?q=%E8%8B%B9%E6%9E%9C'
 - `404` 端点不存在
 - `405` 非 GET 方法
 - `502` 上游数据源失败
+
+## 🤖 MCP 接入（magpie / Alma）
+
+除 HTTP API 外，应用还暴露了 **MCP (JSON-RPC 2.0 Streamable HTTP)** 端点：
+
+- **地址**：`http://127.0.0.1:8371/mcp`
+- **协议**：MCP 2025-03-26，无状态 Streamable HTTP（POST JSON-RPC）
+- 提供 9 个工具：`get_quotes` / `get_portfolio` / `get_stocks` / `get_rates` / `get_chart` / `search_stocks` / `update_position` / `add_stock` / `remove_stock`
+
+### magpie 注入
+
+已写入 `~/.config/magpie/library.json` 的 `mcp` 数组：
+
+```json
+{ "name": "stockbar", "transport": "http", "url": "http://127.0.0.1:8371/mcp", "agents": ["alma"], "local": true }
+```
+
+重启 magpie 后生效；工具以 `stockbar__<tool>` 形式出现在 hub 中。
+
+### 验证
+
+```bash
+curl -X POST http://127.0.0.1:8371/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
