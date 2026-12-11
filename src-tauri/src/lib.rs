@@ -46,6 +46,7 @@ pub fn run() {
             commands::get_menubar_mode,
             commands::set_menubar_symbol,
             commands::get_menubar_symbol,
+            commands::set_window_mode,
         ])
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
@@ -136,11 +137,13 @@ fn build_tray_menu(
     Ok(menu)
 }
 
-/// 显示并聚焦主窗口。
+/// 显示并聚焦主窗口。经菜单栏打开时通知前端切回简洁模式（主人要求：菜单栏入口=简洁）。
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
+        // 通知前端：这次是从菜单栏打开的，强制简洁模式 + 恢复浮窗尺寸
+        let _ = app.emit("menubar-open", ());
     }
 }
 

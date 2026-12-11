@@ -53,6 +53,34 @@
       </div>
     </header>
 
+    <!-- 详细模式专用：左侧 widget 栏（仅 body[data-view="detail"] 显示） -->
+    <aside class="detail-sidebar" id="detailSidebar">
+      <div class="widget">
+        <div class="widget-title">持仓总览</div>
+        <div class="widget-hero" id="detailTotal">¥ 1,130,349</div>
+        <div class="widget-rows">
+          <div><span>今日</span><b id="detailDay" class="up">+¥10,586</b></div>
+          <div><span>浮盈</span><b id="detailFloat" class="up">+¥143,327</b></div>
+          <div><span>收益率</span><b id="detailRate">+15.8%</b></div>
+        </div>
+        <div class="period-tabs"><button class="active">今</button><button>周</button><button>月</button><button>年</button></div>
+      </div>
+      <div class="widget">
+        <div class="widget-title">市场分布</div>
+        <div class="widget-rows" id="marketDist">
+          <div><span>A股</span><div class="dist-bar"><i style="width:12%"></i></div><b>12%</b></div>
+          <div><span>港股</span><div class="dist-bar"><i style="width:18%"></i></div><b>18%</b></div>
+          <div><span>美股</span><div class="dist-bar"><i style="width:70%"></i></div><b>70%</b></div>
+        </div>
+      </div>
+      <div class="widget">
+        <div class="widget-title">盈亏贡献</div>
+        <div class="widget-rows" id="pnlRank"></div>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
+    <div class="content-main">
     <!-- 盈亏汇总卡片 -->
     <section class="summary-card" id="summaryCard">
       <div class="summary-top">
@@ -94,6 +122,7 @@
     <section class="stock-list" id="stockList">
       <!-- 由 JS 渲染 -->
     </section>
+    </div><!-- /.content-main -->
 
     <!-- 底部工具栏 -->
     <footer class="toolbar">

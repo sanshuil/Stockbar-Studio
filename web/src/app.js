@@ -60,6 +60,10 @@ const api = {
     if (!isTauri) return null;
     return tauriInvoke('set_menubar_display', { enabled });
   },
+  async setWindowMode(mode) {
+    if (!isTauri) return null;
+    return tauriInvoke('set_window_mode', { mode });
+  },
   async setMenubarMode(mode, symbol) {
     if (!isTauri) return null;
     await tauriInvoke('set_menubar_mode', { mode });
@@ -132,7 +136,7 @@ const state = {
   currencyMode: localStorage.getItem('sb-currency') || 'cny', // cny = 统一换算人民币；local = 本币显示
   menuMode: localStorage.getItem('sb-menu-mode') || 'rotate', // fixed = 固定单只；rotate = 轮转
   menuSymbol: '', // 固定模式下选中的股票 symbol
-  viewMode: localStorage.getItem('sb-view') || 'detail', // detail = 详细；compact = 简洁
+  viewMode: localStorage.getItem('sb-view') || 'compact', // 默认简洁：菜单栏点开就是快速瞄一眼；detail = 详细工作台
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -289,6 +293,38 @@ function renderSummary() {
   const top = state.stocks.find(s => s.market === 'us') || state.stocks[0];
   if (top) {
     $('#menuBarTicker').innerHTML = `🐂 ${top.name} ${fmtPrice(top.price)} <em class="${pnlClass(top.change)}">${fmtChange(top.change)}</em>`;
+  }
+
+  // ---- 详细模式 widget 数据 ----
+  const total = mv + 80000;
+  if ($('#detailTotal')) $('#detailTotal').textContent = '¥' + Math.round(total).toLocaleString('zh-CN');
+  if ($('#detailDay')) { $('#detailDay').textContent = fmtMoney(day, true, '¥').replace('¥ ', '¥'); $('#detailDay').className = pnlClass(day); }
+  if ($('#detailFloat')) { $('#detailFloat').textContent = fmtMoney(float, true, '¥').replace('¥ ', '¥'); $('#detailFloat').className = pnlClass(float); }
+  if ($('#detailRate')) { const r = mv > 0 ? float / (mv - float) * 100 : 0; $('#detailRate').textContent = fmtChange(r); $('#detailRate').className = pnlClass(r); }
+
+  // 市场分布（按市值占比）
+  const mvByMarket = { cn: 0, hk: 0, us: 0 };
+  state.stocks.forEach(s => { if (s.cost && s.shares) mvByMarket[s.market] += toCNY(s.price * s.shares, s.market); });
+  const distEl = $('#marketDist');
+  if (distEl) {
+    const sum = mvByMarket.cn + mvByMarket.hk + mvByMarket.us || 1;
+    distEl.innerHTML = [['cn','A股'],['hk','港股'],['us','美股']].map(([k,label]) => {
+      const pct = Math.round(mvByMarket[k] / sum * 100);
+      return `<div><span>${label}</span><div class="dist-bar"><i style="width:${pct}%"></i></div><b>${pct}%</b></div>`;
+    }).join('');
+  }
+
+  // 盈亏贡献 Top3（按浮盈排序）
+  const rankEl = $('#pnlRank');
+  if (rankEl) {
+    const ranked = state.stocks
+      .filter(s => s.cost && s.shares)
+      .map(s => ({ name: s.name, pnl: toCNY((s.price - s.cost) * s.shares, s.market) }))
+      .sort((a, b) => b.pnl - a.pnl)
+      .slice(0, 3);
+    rankEl.innerHTML = ranked.length
+      ? ranked.map(x => `<div><span>${x.name}</span><b class="${pnlClass(x.pnl)}">${x.pnl >= 0 ? '+' : '-'}¥${Math.abs(x.pnl / 1000).toFixed(1)}k</b></div>`).join('')
+      : '<div><span>暂无持仓</span></div>';
   }
 }
 
@@ -502,20 +538,21 @@ $('#sortBtn')?.addEventListener('click', () => {
   toast(state.sortByChange ? '已按涨跌幅排序' : '已恢复默认排序');
 });
 
-// 简洁 / 详细 模式切换
-function applyViewMode(mode) {
+// 简洁 / 详细 模式切换（同时切换窗口尺寸）
+function applyViewMode(mode, { resize = true } = {}) {
   state.viewMode = mode === 'compact' ? 'compact' : 'detail';
   document.body.dataset.view = state.viewMode;
   localStorage.setItem('sb-view', state.viewMode);
   const label = $('#viewModeLabel');
-  if (label) label.textContent = state.viewMode === 'compact' ? '详细' : '简洁';
-  // 按钮标题提示"点了会变成什么"
+  if (label) label.textContent = state.viewMode === 'compact' ? '详细 ▸' : '简洁 ◂';
   const btn = $('#viewModeBtn');
-  if (btn) btn.title = state.viewMode === 'compact' ? '切换到详细模式' : '切换到简洁模式';
+  if (btn) btn.title = state.viewMode === 'compact' ? '切换到详细工作台' : '切换到简洁浮窗';
+  // 同步窗口尺寸（Tauri 环境）
+  if (resize && isTauri) api.setWindowMode(state.viewMode).catch(() => {});
 }
 $('#viewModeBtn')?.addEventListener('click', () => {
   applyViewMode(state.viewMode === 'compact' ? 'detail' : 'compact');
-  toast(state.viewMode === 'compact' ? '已切换到简洁模式' : '已切换到详细模式');
+  toast(state.viewMode === 'compact' ? '已展开详细工作台' : '已切回简洁浮窗');
 });
 
 // ---------- 行情刷新（Tauri 走真实数据源，Web 预览走 mock） ----------
@@ -832,6 +869,13 @@ function setupTrayListeners() {
   });
   // 托盘菜单「刷新行情」
   listen('tray-refresh', () => refreshQuotes({ spinBtn: true }));
+  // 从菜单栏打开 → 强制简洁浮窗（主人要求：菜单栏入口 = 简洁模式）
+  listen('menubar-open', () => {
+    if (state.viewMode !== 'compact') {
+      applyViewMode('compact');
+      toast('已切回简洁浮窗');
+    }
+  });
   // Agent 通过 HTTP API 修改持仓后，重新拉取列表并刷新界面
   listen('portfolio-changed', async () => {
     try {
@@ -888,7 +932,7 @@ async function init() {
   $$('#menuModeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.menuMode));
   applyMenuModeUI(state.menuMode);
   fillFixedSymbolSelect(state.menuSymbol);
-  applyViewMode(state.viewMode); // 还原简洁/详细模式
+  applyViewMode(state.viewMode); // 还原模式并同步窗口尺寸（保证模式与窗口一致）
   setupAutoRefresh(autoRefreshSec);
   setupTrayListeners();
   // 时钟每秒更新改为 30 秒（够用且省资源）

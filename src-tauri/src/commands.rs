@@ -6,6 +6,7 @@ use crate::models::{
 use crate::services::{exchange, sina, tencent, yahoo};
 use crate::services::search;
 use crate::state::AppState;
+use tauri::{Size, Window};
 use std::collections::HashMap;
 use tauri::State;
 
@@ -237,4 +238,24 @@ fn us_ticker(symbol: &str) -> String {
         .trim_start_matches("us_")
         .trim_start_matches("gb_")
         .to_string()
+}
+
+/// 切换窗口形态：compact（简洁浮窗 452×720 固定）/ detail（详细工作台 1000×680 可缩放）。
+#[tauri::command]
+pub fn set_window_mode(window: Window, mode: &str) -> Result<(), String> {
+    let (w, h, resizable, min) = if mode == "detail" {
+        (1000.0, 680.0, true, Some((800.0, 560.0)))
+    } else {
+        (452.0, 720.0, false, None)
+    };
+    if let Some((mw, mh)) = min {
+        window.set_min_size(Some(Size::Logical(tauri::LogicalSize { width: mw, height: mh })))
+            .map_err(|e| e.to_string())?;
+    } else {
+        window.set_min_size(None::<Size>).map_err(|e| e.to_string())?;
+    }
+    window.set_resizable(resizable).map_err(|e| e.to_string())?;
+    window.set_size(Size::Logical(tauri::LogicalSize { width: w, height: h }))
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
