@@ -132,6 +132,7 @@ const state = {
   currencyMode: localStorage.getItem('sb-currency') || 'cny', // cny = 统一换算人民币；local = 本币显示
   menuMode: localStorage.getItem('sb-menu-mode') || 'rotate', // fixed = 固定单只；rotate = 轮转
   menuSymbol: '', // 固定模式下选中的股票 symbol
+  viewMode: localStorage.getItem('sb-view') || 'detail', // detail = 详细；compact = 简洁
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -349,7 +350,7 @@ async function openChart(s) {
 
   // 弹层可能已被关闭，避免无效绘制
   if (!$('#chartModal').classList.contains('open')) return;
-  drawChart(pts, s.change >= 0);
+  drawChart(pts, s.change >= 0, s.market);
 
   const high = fmtPrice(Math.max(...pts.map(p => p.price)));
   const low = fmtPrice(Math.min(...pts.map(p => p.price)));
@@ -362,7 +363,7 @@ async function openChart(s) {
     <div class="chart-stat"><span class="cs-label">成交量</span><span class="cs-value">${vol}M</span></div>`;
 }
 
-function drawChart(pts, up) {
+function drawChart(pts, up, market) {
   const canvas = $('#chartCanvas');
   const wrap = canvas.parentElement;
   const dpr = window.devicePixelRatio || 1;
@@ -378,6 +379,31 @@ function drawChart(pts, up) {
   const y = v => h - (v - min) / (max - min) * h;
   const color = up ? getComputedStyle(document.documentElement).getPropertyValue('--up').trim()
                    : getComputedStyle(document.documentElement).getPropertyValue('--down').trim();
+
+  // 美股：盘前/盘中/盘后/夜盘 背景分区（04:00-09:30 / 09:30-16:00 / 16:00-20:00 / 其余）
+  if (market === 'us') {
+    const zones = [
+      { from: 0,    to: 5.5/16, label: '', color: 'rgba(91,141,239,.05)' },   // 04:00-09:30 盘前
+      { from: 5.5/16, to: 12/16, label: '盘中', color: 'rgba(52,211,153,.06)' }, // 09:30-16:00
+      { from: 12/16, to: 1,      label: '盘后', color: 'rgba(157,108,240,.06)' }, // 16:00-20:00
+    ];
+    zones.forEach(z => {
+      ctx.fillStyle = z.color;
+      ctx.fillRect(z.from * w, 0, (z.to - z.from) * w, h);
+      if (z.label) {
+        ctx.fillStyle = 'rgba(154,163,178,.55)';
+        ctx.font = '10px -apple-system, sans-serif';
+        ctx.fillText(z.label, z.from * w + 6, 13);
+      }
+    });
+    // 时段分界线
+    ctx.strokeStyle = 'rgba(154,163,178,.25)';
+    ctx.setLineDash([3, 3]);
+    [5.5/16, 12/16].forEach(pos => {
+      ctx.beginPath(); ctx.moveTo(pos * w, 0); ctx.lineTo(pos * w, h); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+  }
 
   // 网格
   ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--divider').trim();
@@ -420,8 +446,17 @@ $('#chartCanvas')?.addEventListener('mousemove', (e) => {
   tip.style.left = Math.min(rect.width - 160, Math.max(0, mx + 10)) + 'px';
   tip.style.top = '8px';
   tip.style.opacity = '1';
+  // 十字准星：竖线跟随鼠标 X，横线跟随价格 Y
+  const crossV = $('#crossV'), crossH = $('#crossH');
+  if (crossV) { crossV.style.left = mx + 'px'; crossV.style.opacity = '1'; }
+  if (crossH) { crossH.style.top = canvas._y(p.price) + 'px'; crossH.style.opacity = '1'; }
 });
-$('#chartCanvas')?.addEventListener('mouseleave', () => { $('#chartTooltip').style.opacity = '0'; });
+$('#chartCanvas')?.addEventListener('mouseleave', () => {
+  $('#chartTooltip').style.opacity = '0';
+  const crossV = $('#crossV'), crossH = $('#crossH');
+  if (crossV) crossV.style.opacity = '0';
+  if (crossH) crossH.style.opacity = '0';
+});
 
 // ---------- 弹层 ----------
 function openModal(id) { $('#' + id).classList.add('open'); }
@@ -445,7 +480,7 @@ $('#themeToggle')?.addEventListener('click', () => {
   const modal = $('#chartModal');
   if (modal.classList.contains('open')) {
     const s = state.stocks[0];
-    if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0);
+    if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0, s.market);
   }
 });
 
@@ -465,6 +500,22 @@ $('#sortBtn')?.addEventListener('click', () => {
   setTimeout(() => $('#sortBtn').classList.remove('spin'), 800);
   renderList();
   toast(state.sortByChange ? '已按涨跌幅排序' : '已恢复默认排序');
+});
+
+// 简洁 / 详细 模式切换
+function applyViewMode(mode) {
+  state.viewMode = mode === 'compact' ? 'compact' : 'detail';
+  document.body.dataset.view = state.viewMode;
+  localStorage.setItem('sb-view', state.viewMode);
+  const label = $('#viewModeLabel');
+  if (label) label.textContent = state.viewMode === 'compact' ? '详细' : '简洁';
+  // 按钮标题提示"点了会变成什么"
+  const btn = $('#viewModeBtn');
+  if (btn) btn.title = state.viewMode === 'compact' ? '切换到详细模式' : '切换到简洁模式';
+}
+$('#viewModeBtn')?.addEventListener('click', () => {
+  applyViewMode(state.viewMode === 'compact' ? 'detail' : 'compact');
+  toast(state.viewMode === 'compact' ? '已切换到简洁模式' : '已切换到详细模式');
 });
 
 // ---------- 行情刷新（Tauri 走真实数据源，Web 预览走 mock） ----------
@@ -642,11 +693,64 @@ async function renderSearch(kw) {
 }
 $('#searchInput')?.addEventListener('input', e => renderSearch(e.target.value));
 // 通过 plus 按钮打开添加弹层（工具栏改造：长按刷新？这里用快捷入口）
+// ---------- 全局快捷键 ----------
 document.addEventListener('keydown', e => {
-  if (e.key === 'n' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); openModal('addModal'); $('#searchInput').focus(); }
+  const mod = e.metaKey || e.ctrlKey;
+  const key = e.key.toLowerCase();
+  // ⌘N / ⌘K：添加/搜索股票
+  if (mod && (key === 'n' || key === 'k')) {
+    e.preventDefault();
+    openModal('addModal');
+    $('#searchInput').value = '';
+    renderSearch('');
+    $('#searchInput').focus();
+    return;
+  }
+  // ⌘R：刷新行情
+  if (mod && key === 'r') {
+    e.preventDefault();
+    refreshQuotes({ spinBtn: true });
+    return;
+  }
+  // ⌘,：设置
+  if (mod && key === ',') {
+    e.preventDefault();
+    openModal('settingsModal');
+    return;
+  }
+  // ⌘1/2/3/4：切换市场（全部/A股/港股/美股）
+  if (mod && ['1', '2', '3', '4'].includes(e.key)) {
+    e.preventDefault();
+    const markets = ['all', 'cn', 'hk', 'us'];
+    const m = markets[parseInt(e.key) - 1];
+    const tab = document.querySelector(`.tab[data-market="${m}"]`);
+    if (tab) tab.click();
+    return;
+  }
+  // ⌘V：切换简洁/详细
+  if (mod && key === 'v') {
+    e.preventDefault();
+    applyViewMode(state.viewMode === 'compact' ? 'detail' : 'compact');
+    toast(state.viewMode === 'compact' ? '简洁模式' : '详细模式');
+    return;
+  }
+  // ↑↓ 在列表导航、Enter 打开详情（仅在无弹层时）
+  if (!document.querySelector('.modal-backdrop.open') && ['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
+    const rows = $$('.stock-row');
+    if (!rows.length) return;
+    let idx = rows.findIndex(r => r.classList.contains('keyboard-focus'));
+    if (e.key === 'ArrowDown') idx = Math.min(rows.length - 1, idx + 1);
+    else if (e.key === 'ArrowUp') idx = Math.max(0, idx - 1);
+    else if (e.key === 'Enter' && idx >= 0) { rows[idx].click(); return; }
+    rows.forEach(r => r.classList.remove('keyboard-focus'));
+    if (rows[idx]) {
+      rows[idx].classList.add('keyboard-focus');
+      rows[idx].scrollIntoView({ block: 'nearest' });
+    }
+  }
 });
 // 首次展示提示
-setTimeout(() => toast('⌘N 添加股票 · 点击行看分时图'), 1200);
+setTimeout(() => toast('⌘K 搜索 · ⌘R 刷新 · ⌘V 简洁 · ⌘1-4 市场'), 1200);
 
 // ---------- 持仓编辑 ----------
 let editingSymbol = null;
@@ -784,6 +888,7 @@ async function init() {
   $$('#menuModeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.menuMode));
   applyMenuModeUI(state.menuMode);
   fillFixedSymbolSelect(state.menuSymbol);
+  applyViewMode(state.viewMode); // 还原简洁/详细模式
   setupAutoRefresh(autoRefreshSec);
   setupTrayListeners();
   // 时钟每秒更新改为 30 秒（够用且省资源）
@@ -792,7 +897,7 @@ async function init() {
     const modal = $('#chartModal');
     if (modal.classList.contains('open')) {
       const s = state.stocks[0];
-      if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0);
+      if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0, s.market);
     }
   });
 }
