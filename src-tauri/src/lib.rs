@@ -16,6 +16,7 @@ use tauri::{App, AppHandle, Emitter, Manager, Wry};
 
 /// 托盘菜单项 id。
 const MENU_OPEN: &str = "open_panel";
+const MENU_ADD_STOCK: &str = "add_stock";
 const MENU_REFRESH: &str = "refresh_quotes";
 const MENU_QUIT: &str = "quit_app";
 /// 动态股票菜单项 id 前缀（股票 symbol 跟随其后）。
@@ -52,6 +53,11 @@ pub fn run() {
             let id = event.id().as_ref();
             match id {
                 MENU_OPEN => show_main_window(app),
+                MENU_ADD_STOCK => {
+                    // 通知前端打开「添加股票」弹层。
+                    let _ = app.emit("tray-add-stock", ());
+                    show_main_window(app);
+                }
                 MENU_REFRESH => {
                     // 通知前端刷新行情（前端监听该事件后调用真实接口）。
                     let _ = app.emit("tray-refresh", ());
@@ -131,6 +137,7 @@ fn build_tray_menu(
     let menu = builder
         .separator()
         .text(MENU_OPEN, "打开面板")
+        .text(MENU_ADD_STOCK, "添加股票")
         .text(MENU_REFRESH, "刷新行情")
         .text(MENU_QUIT, "退出")
         .build()?;

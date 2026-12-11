@@ -729,7 +729,14 @@ async function renderSearch(kw) {
   }));
 }
 $('#searchInput')?.addEventListener('input', e => renderSearch(e.target.value));
-// 通过 plus 按钮打开添加弹层（工具栏改造：长按刷新？这里用快捷入口）
+// 打开「添加股票」弹层（工具栏 ＋ 按钮 / 托盘菜单 / ⌘N 快捷键 共用）
+function openAddModal() {
+  openModal('addModal');
+  $('#searchInput').value = '';
+  renderSearch('');
+  $('#searchInput').focus();
+}
+$('#addStockBtn')?.addEventListener('click', openAddModal);
 // ---------- 全局快捷键 ----------
 document.addEventListener('keydown', e => {
   const mod = e.metaKey || e.ctrlKey;
@@ -737,10 +744,7 @@ document.addEventListener('keydown', e => {
   // ⌘N / ⌘K：添加/搜索股票
   if (mod && (key === 'n' || key === 'k')) {
     e.preventDefault();
-    openModal('addModal');
-    $('#searchInput').value = '';
-    renderSearch('');
-    $('#searchInput').focus();
+    openAddModal();
     return;
   }
   // ⌘R：刷新行情
@@ -869,6 +873,8 @@ function setupTrayListeners() {
   });
   // 托盘菜单「刷新行情」
   listen('tray-refresh', () => refreshQuotes({ spinBtn: true }));
+  // 托盘菜单「添加股票」
+  listen('tray-add-stock', () => openAddModal());
   // 从菜单栏打开 → 强制简洁浮窗（主人要求：菜单栏入口 = 简洁模式）
   listen('menubar-open', () => {
     if (state.viewMode !== 'compact') {
