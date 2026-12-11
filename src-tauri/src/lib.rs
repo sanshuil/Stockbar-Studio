@@ -48,6 +48,7 @@ pub fn run() {
             commands::set_menubar_symbol,
             commands::get_menubar_symbol,
             commands::set_window_mode,
+            commands::get_etf_board,
         ])
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();

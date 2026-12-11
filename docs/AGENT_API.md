@@ -16,6 +16,7 @@
 | GET | `/api/quotes` | 所有自选股实时行情 |
 | GET | `/api/portfolio` | 持仓汇总（市值、浮盈、日盈亏） |
 | GET | `/api/rates` | 实时汇率（USD/CNY、HKD/CNY） |
+| GET | `/api/etf` | 宽基 ETF 看板（成交额、放量倍数、主动净买入） |
 | GET | `/api/chart?symbol=us_aapl` | 个股分时数据 |
 | GET | `/api/search?q=苹果` | 搜索股票 |
 | **POST** | `/api/position` | **修改持仓**（成本价、股数） |
@@ -55,6 +56,20 @@ curl http://127.0.0.1:8371/api/portfolio
 curl http://127.0.0.1:8371/api/rates
 # {"usd_cny":6.6804,"hkd_cny":0.8531,"updated_at":"2026-12-11 14:21:01"}
 ```
+
+### 宽基 ETF 看板（国家队动向）
+```bash
+curl http://127.0.0.1:8371/api/etf
+# {"date":"2026-12-12","time":"14:05","state":"trading","progress":0.71,
+#  "amount":4.2e10,"baseline":3.5e10,"ratio":1.20,"net":8.1e8,"weighted_change":0.35,
+#  "rows":[{"symbol":"sh510300","name":"沪深300ETF华泰柏瑞","index_name":"沪深300","core":true,
+#           "amount":4.4e9,"ratio":1.18,"active_net":3.2e8,"sparkline":[...]}, ...]}
+```
+金额单位均为元。`state`：`pre` 盘前 / `trading` 交易中 / `closed` 已收盘或休市。
+`ratio` = 核心池合计成交额 ÷（20 日均额合计 × 同时点进度），盘中与历史同时刻可比。
+`net`（主动净买入）= Σ (外盘 − 内盘) ÷ (外盘 + 内盘) × 成交额，是逐笔成交方向的推算，
+**不是资金净流入或基金申赎**；`core=false` 的行业/跨境 ETF 仅作对照，不计入合计。
+结论均为量价推测，不构成对任何机构当日交易的确认。
 
 ### 分时数据
 ```bash

@@ -1,5 +1,6 @@
-//! 免费行情与汇率数据源：新浪财经、腾讯财经、Yahoo Finance，以及股票搜索。
+//! 免费行情与汇率数据源：新浪财经、腾讯财经、Yahoo Finance、东方财富 K 线，以及股票搜索与宽基 ETF 看板。
 
+pub mod etf;
 pub mod exchange;
 pub mod search;
 pub mod sina;

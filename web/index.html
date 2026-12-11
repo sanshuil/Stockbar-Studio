@@ -116,11 +116,38 @@
       <button class="tab" data-market="cn">A股 <span class="tab-count" id="countCn">0</span></button>
       <button class="tab" data-market="hk">港股 <span class="tab-count" id="countHk">0</span></button>
       <button class="tab" data-market="us">美股 <span class="tab-count" id="countUs">0</span></button>
+      <button class="tab" data-market="etf" title="宽基 ETF 看板：观察国家队动向">ETF</button>
     </nav>
 
     <!-- 股票列表 -->
     <section class="stock-list" id="stockList">
       <!-- 由 JS 渲染 -->
+    </section>
+
+    <!-- 宽基 ETF 看板：用成交额与主动买卖方向推测国家队动向 -->
+    <section class="etf-view" id="etfView" hidden>
+      <div class="etf-verdict cool" id="etfVerdict">
+        <div class="ev-main">
+          <div class="ev-label" id="etfLabel">国家队动向</div>
+          <div class="ev-title" id="etfTitle">载入中…</div>
+          <div class="ev-reason" id="etfReason">正在拉取宽基 ETF 行情与 20 日基准</div>
+        </div>
+        <div class="ev-stamp">
+          <b id="etfRatio">—</b>
+          <span id="etfRatioLabel">较同时点历史均值</span>
+        </div>
+      </div>
+      <div class="etf-metrics">
+        <div>
+          <span class="k">核心池合计成交额</span><b id="etfAmount">—</b><i id="etfAmountNote">—</i>
+          <div class="etf-progress"><span id="etfProgressBar" style="width:0%"></span></div>
+        </div>
+        <div><span class="k">基准（20日均额 × 进度）</span><b id="etfBaseline">—</b><i id="etfBaselineNote">—</i></div>
+        <div><span class="k">合计主动净买入</span><b id="etfNet">—</b><i>外盘−内盘 逐笔推算</i></div>
+        <div><span class="k">池内加权涨跌</span><b id="etfWchg">—</b><i id="etfDate">—</i></div>
+      </div>
+      <div class="etf-list" id="etfList"></div>
+      <div class="etf-caveat">主动净买入为逐笔成交方向推算，不是资金净流入或基金申赎；结论均为量价推测，不构成对任何机构当日交易的确认。</div>
     </section>
     </div><!-- /.content-main -->
 

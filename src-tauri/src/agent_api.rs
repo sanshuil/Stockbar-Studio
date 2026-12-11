@@ -229,6 +229,10 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
                 Err(e) => (502, json!({"error": e})),
             }
         }
+        "/api/etf" => match crate::services::etf::fetch_board().await {
+            Ok(board) => (200, json!(board)),
+            Err(e) => (502, json!({"error": e})),
+        },
         "/api/rates" => match crate::services::exchange::fetch_rates().await {
             Ok(rates) => (200, json!(rates)),
             Err(e) => (502, json!({"error": e})),
@@ -264,7 +268,7 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
                 Err(e) => (502, json!({"error": e})),
             }
         }
-        _ => (404, json!({"error": "未找到端点", "hint": "GET /health, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/chart?symbol=, /api/search?q="})),
+        _ => (404, json!({"error": "未找到端点", "hint": "GET /health, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/chart?symbol=, /api/search?q="})),
     }
 }
 

@@ -1,9 +1,9 @@
 //! 暴露给前端的 Tauri commands。
 
 use crate::models::{
-    ChartPoint, ExchangeRates, Market, PortfolioSummary, Quote, SearchResult, Stock,
+    ChartPoint, EtfBoard, ExchangeRates, Market, PortfolioSummary, Quote, SearchResult, Stock,
 };
-use crate::services::{exchange, sina, tencent, yahoo};
+use crate::services::{etf, exchange, sina, tencent, yahoo};
 use crate::services::search;
 use crate::state::AppState;
 use tauri::{Size, Window};
@@ -122,6 +122,12 @@ pub async fn fetch_quotes(stocks: Vec<Stock>) -> Result<Vec<Quote>, String> {
 #[tauri::command]
 pub async fn fetch_rates() -> Result<ExchangeRates, String> {
     exchange::fetch_rates().await
+}
+
+/// 宽基 ETF 看板：核心池成交额、同时点放量倍数、主动净买入，用于推测「国家队」动向。
+#[tauri::command]
+pub async fn get_etf_board() -> Result<EtfBoard, String> {
+    etf::fetch_board().await
 }
 
 #[tauri::command]

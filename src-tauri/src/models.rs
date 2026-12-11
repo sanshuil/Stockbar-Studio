@@ -72,3 +72,53 @@ pub struct ChartPoint {
     pub price: f64,
     pub avg_price: f64,
 }
+
+/// 宽基 ETF 看板里的单只 ETF。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EtfRow {
+    /// 腾讯行情代码，如 `sh510300`。
+    pub symbol: String,
+    pub name: String,
+    /// 跟踪指数名称。
+    pub index_name: String,
+    /// 是否属于宽基核心池（参与「国家队」合计口径）。
+    pub core: bool,
+    pub price: f64,
+    pub change_percent: f64,
+    /// 当前累计成交额（元）。
+    pub amount: f64,
+    /// 流通市值（亿元），作为规模近似。
+    pub scale: Option<f64>,
+    /// 之前 20 个交易日的日均成交额（元）。
+    pub avg20_amount: Option<f64>,
+    /// 较 20 日均额的放量倍数，已按同时点进度对齐。
+    pub ratio: Option<f64>,
+    /// 主动净买入（元）= (外盘 − 内盘) ÷ (外盘 + 内盘) × 成交额。
+    pub active_net: Option<f64>,
+    /// 之前 30 个交易日的每日成交额（元），用于迷你图。
+    pub sparkline: Vec<f64>,
+}
+
+/// 宽基 ETF 看板。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EtfBoard {
+    /// 数据日期 `YYYY-MM-DD`（北京时间）。
+    pub date: String,
+    /// 数据时间 `HH:MM`（北京时间）。
+    pub time: String,
+    /// `pre` 盘前 / `trading` 交易中 / `closed` 已收盘或休市。
+    pub state: String,
+    /// 历史上到此刻为止已走完全天成交额的平均比例（0–1）。
+    pub progress: f64,
+    /// 核心池合计成交额（元）。
+    pub amount: f64,
+    /// 基准 = 20 日均额合计 × 同时点进度（元）。
+    pub baseline: Option<f64>,
+    /// 合计成交额 ÷ 基准。
+    pub ratio: Option<f64>,
+    /// 核心池合计主动净买入（元）。
+    pub net: Option<f64>,
+    /// 按成交额加权的涨跌幅（%）。
+    pub weighted_change: Option<f64>,
+    pub rows: Vec<EtfRow>,
+}

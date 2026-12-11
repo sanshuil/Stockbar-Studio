@@ -81,6 +81,10 @@ const api = {
     if (!isTauri) return 'web-preview';
     return tauriInvoke('get_app_version');
   },
+  async getEtfBoard() {
+    if (!isTauri) return null;
+    return tauriInvoke('get_etf_board');
+  },
 };
 
 // 用后端行情合并到前端股票列表（保留持仓信息）
@@ -526,6 +530,7 @@ $$('.tab').forEach(tab => tab.addEventListener('click', () => {
   tab.classList.add('active');
   state.filter = tab.dataset.market;
   renderList();
+  syncEtfView();
 }));
 
 // 排序
@@ -578,10 +583,183 @@ async function refreshQuotes({ silent = false, spinBtn = false } = {}) {
     if (!silent) toast('刷新失败：' + (e?.message || e));
   }
   renderList(); renderSummary();
+  // ETF 页签打开时跟着刷新看板（节流，避免高频轮询）。
+  if (state.filter === 'etf') refreshEtf({ silent: true });
   if (spinBtn) setTimeout(() => $('#refreshBtn')?.classList.remove('spin'), 800);
 }
 
 $('#refreshBtn')?.addEventListener('click', () => refreshQuotes({ spinBtn: true }));
+
+// ---------- 宽基 ETF 看板（国家队动向） ----------
+// 数据来自后端 get_etf_board；Web 预览下用演示数据。金额单位均为「元」。
+let etfBoard = null;
+let lastEtfFetch = 0;
+const ETF_FETCH_INTERVAL = 15 * 1000;
+
+function syncEtfView() {
+  const show = state.filter === 'etf';
+  $('#etfView')?.toggleAttribute('hidden', !show);
+  $('#stockList')?.toggleAttribute('hidden', show);
+  if (show) refreshEtf({ silent: true });
+}
+
+function fmtYi(v, dp = 1) {
+  return v === null || v === undefined || !isFinite(v) ? '—' : (v / 1e8).toFixed(dp);
+}
+function fmtSgnYi(v, dp = 2) {
+  if (v === null || v === undefined || !isFinite(v)) return '—';
+  return (v >= 0 ? '+' : '') + (v / 1e8).toFixed(dp);
+}
+function fmtSgnPct(v, dp = 2) {
+  if (v === null || v === undefined || !isFinite(v)) return '—';
+  return (v >= 0 ? '+' : '') + v.toFixed(dp) + '%';
+}
+
+// 结论规则（与原「汪汪队ETF跟踪器」一致）：放量倍数 + 主动净买入双条件。
+function buildEtfVerdict(b) {
+  const r = b.ratio;
+  const net = b.net === null || b.net === undefined ? null : b.net / 1e8;
+  const amt = b.amount / 1e8;
+  if (b.state === 'pre') {
+    return { title: '还没开盘呢', klass: 'cool', reason: '集合竞价阶段，成交额还没有可比性，等 09:30 之后再看。' };
+  }
+  if (r === null || r === undefined) {
+    return { title: '数据缺失', klass: 'cool', reason: '基准未就绪，请稍后刷新。' };
+  }
+  let title, klass;
+  if (r >= 1.25 && net !== null && net <= -25) { title = '放量出货 · 这不是上班'; klass = 'hot'; }
+  else if (r >= 1.35 && net > 0) { title = '国家队上班了'; klass = 'hot'; }
+  else if (r >= 1.12 || net >= 10) { title = '有点动静，还看不清'; klass = 'mid'; }
+  else { title = '没看出上班迹象'; klass = 'cool'; }
+  const netTxt = fmtSgnYi(b.net, 1);
+  let reason;
+  if (b.state !== 'trading') {
+    reason = `收盘口径：全天成交额 ${amt.toFixed(1)} 亿元，为 20 日均额的 ${r.toFixed(2)} 倍；主动净买入 ${netTxt} 亿元。`
+      + (r <= 0.85 ? '量能偏冷。' : '');
+  } else {
+    const calm = r < 1.12 && net !== null && Math.abs(net) < 15;
+    reason = `成交额是历史同时点均值的 ${r.toFixed(2)} 倍，主动净买入 ${netTxt} 亿元`
+      + (calm ? '，量价都平静。' : '。')
+      + `（${b.time} 历史平均已走完全天 ${(b.progress * 100).toFixed(1)}%，分母已同比例缩小，与历史同时刻对比）`;
+  }
+  return { title, klass, reason };
+}
+
+// 近 30 日成交额迷你柱状图；最后一根（空心）为今日。
+function etfSparkSvg(spark, today) {
+  const values = [...(spark || []), today].filter(v => v > 0);
+  if (values.length < 2) return '';
+  const W = 76, H = 20, max = Math.max(...values);
+  const bw = W / values.length;
+  const bars = values.map((v, i) => {
+    const h = Math.max(1.5, v / max * (H - 2));
+    const last = i === values.length - 1;
+    return `<rect x="${(i * bw).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${Math.max(1.5, bw - 1.2).toFixed(1)}" height="${h.toFixed(1)}" rx="0.8" fill="${last ? 'var(--accent)' : 'var(--text-3)'}" opacity="${last ? 1 : 0.55}"/>`;
+  }).join('');
+  return `<svg class="etf-spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${bars}</svg>`;
+}
+
+function renderEtf(b) {
+  const v = buildEtfVerdict(b);
+  const card = $('#etfVerdict');
+  if (card) card.className = 'etf-verdict ' + v.klass;
+  const title = $('#etfTitle');
+  if (title) { title.textContent = v.title; title.className = 'ev-title' + (v.klass === 'cool' ? ' cool' : ''); }
+  const label = $('#etfLabel');
+  if (label) label.textContent = '国家队动向 · ' + (b.state === 'trading' ? '实时跟踪' : b.state === 'pre' ? '盘前' : '收盘');
+  const reason = $('#etfReason');
+  if (reason) reason.textContent = v.reason;
+  const ratio = $('#etfRatio');
+  if (ratio) ratio.textContent = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
+  const ratioLabel = $('#etfRatioLabel');
+  if (ratioLabel) ratioLabel.textContent = b.state === 'trading' ? '较同时点历史均值' : '较20日均额';
+
+  const set = (id, text, cls) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = cls || '';
+  };
+  set('#etfAmount', fmtYi(b.amount) + ' 亿');
+  set('#etfAmountNote', `截至 ${b.time} · 已达成全天日均 ${Math.round(b.progress * 100)}%`);
+  const bar = $('#etfProgressBar');
+  if (bar) bar.style.width = Math.min(100, b.progress * 100).toFixed(1) + '%';
+  set('#etfBaseline', b.baseline === null ? '—' : fmtYi(b.baseline) + ' 亿');
+  set('#etfBaselineNote', `同时点进度 ${(b.progress * 100).toFixed(1)}%`);
+  set('#etfNet', fmtSgnYi(b.net) + ' 亿', b.net > 0 ? 'up' : b.net < 0 ? 'down' : '');
+  set('#etfWchg', fmtSgnPct(b.weighted_change), b.weighted_change > 0 ? 'up' : b.weighted_change < 0 ? 'down' : '');
+  set('#etfDate', '规模加权 · ' + b.date);
+
+  const box = $('#etfList');
+  if (!box) return;
+  const byAmount = (x, y) => y.amount - x.amount;
+  const core = b.rows.filter(r => r.core).sort(byAmount);
+  const ext = b.rows.filter(r => !r.core).sort(byAmount);
+  const row = r => {
+    const netCls = r.active_net > 0 ? 'up' : r.active_net < 0 ? 'down' : '';
+    const hot = r.ratio !== null && r.ratio !== undefined && r.ratio >= 1.35;
+    const scale = r.scale === null || r.scale === undefined ? '' : ` · 规模 ${Math.round(r.scale)}亿`;
+    return `<div class="etf-row" data-symbol="${r.symbol}">
+      <div class="er-name"><b>${r.name}</b><span>${r.index_name} · ${r.symbol.slice(2)}${scale}</span></div>
+      <div class="er-cell"><b>${fmtYi(r.amount)}</b><span>成交额</span></div>
+      <div class="er-cell"><b class="${hot ? 'up' : ''}">${r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×'}</b><span>较20日均</span></div>
+      <div class="er-cell"><b class="${netCls}">${fmtSgnYi(r.active_net)}</b><span>主动净买入</span></div>
+      <div class="er-cell"><b class="${pnlClass(r.change_percent)}">${fmtSgnPct(r.change_percent)}</b><span>涨跌</span></div>
+      ${etfSparkSvg(r.sparkline, r.amount)}
+    </div>`;
+  };
+  const head = (text, note) => `<div class="etf-group">${text}<span>${note}</span></div>`;
+  box.innerHTML = head('宽基核心池', '计入合计口径') + (core.map(row).join('') || '<div class="etf-empty">暂无数据</div>')
+    + head('扩展观察', '仅作对照') + (ext.map(row).join('') || '<div class="etf-empty">暂无数据</div>');
+}
+
+// Web 预览用的演示数据，结构与后端 EtfBoard 一致。
+function mockEtfBoard() {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const mk = (symbol, name, index_name, core, amount, net, chg) => ({
+    symbol, name, index_name, core, price: 1, change_percent: chg, amount,
+    scale: amount / 2e7, avg20_amount: amount / 1.1, ratio: 1.1, active_net: net,
+    sparkline: Array.from({ length: 30 }, (_, i) => amount * (0.6 + 0.5 * Math.abs(Math.sin(i * 1.7 + amount % 5)))),
+  });
+  const rows = [
+    mk('sh510300', '沪深300ETF华泰柏瑞', '沪深300', true, 44.4e8, 3.2e8, -0.64),
+    mk('sh510050', '上证50ETF华夏', '上证50', true, 21.4e8, 1.1e8, -0.76),
+    mk('sh588000', '科创50ETF华夏', '科创50', true, 102.6e8, -6.4e8, -2.93),
+    mk('sz159915', '创业板ETF易方达', '创业板指', true, 144.5e8, 9.8e8, -0.72),
+    mk('sh510500', '中证500ETF南方', '中证500', true, 18.9e8, 0.6e8, -0.81),
+    mk('sh512100', '中证1000ETF南方', '中证1000', true, 15.2e8, -0.9e8, -1.02),
+    mk('sh512480', '半导体ETF', '中证半导', false, 22.7e8, 2.4e8, 1.35),
+    mk('sh512880', '证券ETF', '中证全指证券', false, 12.1e8, -0.7e8, -1.1),
+    mk('sh513100', '纳指ETF', '纳斯达克100', false, 9.8e8, 0.3e8, 0.42),
+  ];
+  const coreRows = rows.filter(r => r.core);
+  const amount = coreRows.reduce((s, r) => s + r.amount, 0);
+  return {
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    state: 'closed', progress: 1, amount,
+    baseline: amount / 1.12, ratio: 1.12, net: 7.4e8,
+    weighted_change: coreRows.reduce((s, r) => s + r.amount * r.change_percent, 0) / amount,
+    rows,
+  };
+}
+
+async function refreshEtf({ silent = false } = {}) {
+  // 节流：自动刷新定时器可能比看板自身的间隔更密。
+  if (silent && Date.now() - lastEtfFetch < ETF_FETCH_INTERVAL) return;
+  lastEtfFetch = Date.now();
+  try {
+    const board = await api.getEtfBoard();
+    etfBoard = board || mockEtfBoard();
+    renderEtf(etfBoard);
+    if (!silent) toast('ETF 看板已刷新');
+  } catch (e) {
+    const reason = $('#etfReason');
+    if (!etfBoard && reason) reason.textContent = '看板加载失败：' + (e?.message || e);
+    if (!silent) toast('ETF 看板刷新失败：' + (e?.message || e));
+  }
+}
 
 // ---------- 自动刷新定时器 ----------
 let quoteTimer = null;

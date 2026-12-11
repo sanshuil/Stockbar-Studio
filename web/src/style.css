@@ -607,3 +607,80 @@ body[data-view="detail"] .toolbar { grid-area: foot; }
 body[data-view="detail"] .stock-list { max-height: none; flex: 1; }
 body[data-view="detail"] .summary-grid { display: none; }
 body[data-view="detail"] .summary-meta { display: none; }
+
+/* ---------- 宽基 ETF 看板（国家队动向） ---------- */
+[hidden] { display: none !important; }
+
+.etf-view { display: flex; flex-direction: column; min-height: 0; }
+body[data-view="detail"] .etf-view { flex: 1; }
+
+.etf-verdict {
+  position: relative; overflow: hidden;
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 14px;
+  padding: 14px 16px 14px 19px; margin-bottom: 12px;
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--radius-md);
+}
+.etf-verdict::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--text-3); opacity: .5; }
+.etf-verdict.mid::before { background: #e8a33c; opacity: 1; }
+.etf-verdict.hot::before { background: linear-gradient(180deg, var(--accent), var(--accent-2)); opacity: 1; }
+.ev-main { min-width: 0; }
+.ev-label { font-size: 10px; letter-spacing: 1.2px; color: var(--text-3); font-weight: 700; }
+.ev-title { margin-top: 4px; font-size: 21px; font-weight: 800; letter-spacing: -.6px; line-height: 1.2; }
+.etf-verdict.hot .ev-title {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+}
+.ev-title.cool { color: var(--text-2); font-size: 18px; }
+.ev-reason { margin-top: 5px; font-size: 11.5px; line-height: 1.55; color: var(--text-2); }
+.ev-stamp {
+  flex: none; text-align: center; padding: 9px 12px; min-width: 96px;
+  border: 1px dashed var(--track); border-radius: 10px; color: var(--text-3);
+}
+.ev-stamp b { display: block; font-family: var(--font-mono); font-size: 18px; font-weight: 800; color: var(--text); }
+.ev-stamp span { font-size: 9.5px; white-space: nowrap; }
+
+.etf-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; }
+.etf-metrics > div { min-width: 0; padding: 10px 11px; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--radius-sm); }
+.etf-metrics .k { display: block; font-size: 9.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.etf-metrics b { display: block; margin-top: 3px; font-family: var(--font-mono); font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+.etf-metrics i { display: block; margin-top: 2px; font-style: normal; font-size: 9px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.etf-progress { height: 4px; margin-top: 7px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.etf-progress span { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s var(--ease); }
+
+.etf-list { max-height: 420px; overflow-y: auto; padding: 0 2px 0 0; }
+.etf-list::-webkit-scrollbar { width: 5px; }
+.etf-list::-webkit-scrollbar-thumb { background: var(--track); border-radius: 4px; }
+body[data-view="detail"] .etf-list { max-height: none; flex: 1; }
+
+.etf-group {
+  display: flex; align-items: center; gap: 8px; padding: 9px 4px 6px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .5px; color: var(--text-2);
+}
+.etf-group span { font-weight: 400; letter-spacing: 0; font-size: 9.5px; color: var(--text-3); }
+.etf-empty { padding: 14px 4px; font-size: 11.5px; color: var(--text-3); text-align: center; }
+
+.etf-row {
+  display: grid; grid-template-columns: minmax(0, 1.7fr) repeat(4, minmax(0, .82fr)) auto;
+  align-items: center; column-gap: 10px;
+  padding: 8px 12px; margin-bottom: 5px;
+  background: var(--card-bg); border: 1px solid var(--card-border); border-radius: var(--radius-sm);
+}
+.etf-row:hover { background: var(--card-hover); }
+.er-name { min-width: 0; }
+.er-name b { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.er-name span { display: block; margin-top: 1px; font-size: 9.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.er-cell { text-align: right; min-width: 0; }
+.er-cell b { display: block; font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.er-cell span { display: block; font-size: 8.5px; color: var(--text-3); white-space: nowrap; }
+.etf-spark { display: block; flex: none; }
+
+.etf-caveat { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--divider); font-size: 9.5px; line-height: 1.6; color: var(--text-3); }
+
+/* 简洁模式：看板收窄，去掉迷你图与列名 */
+body[data-view="compact"] .etf-row { grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, .8fr)); column-gap: 6px; padding: 7px 10px; }
+body[data-view="compact"] .etf-spark { display: none; }
+body[data-view="compact"] .er-cell span { display: none; }
+body[data-view="compact"] .etf-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+body[data-view="compact"] .ev-title { font-size: 17px; }
+body[data-view="compact"] .ev-stamp { min-width: 84px; padding: 7px 9px; }
+body[data-view="compact"] .etf-list { max-height: 300px; }
