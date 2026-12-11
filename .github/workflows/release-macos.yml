@@ -1,0 +1,86 @@
+name: Release macOS
+
+# 推送 v* 标签或手动触发时，在 macOS 上交叉编译 arm64 / x86_64 双架构 DMG，上传 Draft Release
+# 参考 DeskVeil 的 release.yml：同一 runner 双架构、草稿发布、手动 Publish
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build & Release (macOS 双架构)
+    runs-on: macos-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 查看 toolchain
+        run: rustc --version && node --version && uname -m
+
+      # 安装 Tauri CLI（与项目 Cargo.lock 兼容的 2.x）
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+
+      # 添加两个 Apple 目标（macos-latest 自带 SDK，可交叉编译）
+      - name: 添加 Rust 目标架构
+        run: |
+          rustup target add aarch64-apple-darwin
+          rustup target add x86_64-apple-darwin
+
+      # 缓存 Rust 编译产物，加速后续构建
+      - name: 缓存 Rust 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      # 从 tag 取版本号：v0.2.0 -> 0.2.0，写进 tauri.conf.json
+      - name: 同步版本号
+        working-directory: src-tauri
+        run: |
+          export VERSION="${GITHUB_REF_NAME#v}"
+          echo "版本号: $VERSION"
+          python3 - <<'PY'
+          import json, os
+          version = os.environ['VERSION']
+          path = 'tauri.conf.json'
+          data = json.load(open(path))
+          data['version'] = version
+          json.dump(data, open(path, 'w'), ensure_ascii=False, indent=2)
+          PY
+
+      # arm64（Apple Silicon）
+      - name: 构建 arm64 DMG
+        working-directory: src-tauri
+        run: cargo tauri build --target aarch64-apple-darwin --bundles dmg
+
+      # x86_64（Intel）
+      - name: 构建 x86_64 DMG
+        working-directory: src-tauri
+        run: cargo tauri build --target x86_64-apple-darwin --bundles dmg
+
+      # 重命名产物，带上架构标识（参考 DeskVeil 的 -arm64.zip / -x64.zip）
+      - name: 整理产物
+        run: |
+          mkdir -p dist
+          ARM_DMG=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
+          X64_DMG=$(find src-tauri/target/x86_64-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
+          cp "$ARM_DMG" "dist/Stockbar-Studio-${GITHUB_REF_NAME}-arm64.dmg"
+          cp "$X64_DMG" "dist/Stockbar-Studio-${GITHUB_REF_NAME}-x64.dmg"
+          ls -lh dist/
+
+      - name: 上传 Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.dmg
+          draft: true
+          generate_release_notes: true

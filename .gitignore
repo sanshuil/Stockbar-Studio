@@ -1,0 +1,15 @@
+# Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Node
+node_modules/
+
+# 打包产物（发布时重新生成，不入库）
+dist/
+
+# macOS
+.DS_Store
+
+# 本地配置
+*.local

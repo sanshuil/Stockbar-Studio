@@ -1,0 +1,59 @@
+name: Release Windows
+
+# 推送 v* 标签或手动触发时，在 Windows 上构建 NSIS 安装包与 MSI，并上传到 Draft Release
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# 需要写权限才能创建/更新 Release（参考 DeskVeil 的 release.yml）
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Release (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 前端是原生 HTML/CSS/JS，构建阶段只需要 Node 提供静态文件；设置好版本方便后续扩展
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # windows-latest 自带 Rust（MSVC toolchain）与 WebView2，无需额外安装
+      - name: 查看 Rust 版本
+        shell: pwsh
+        run: rustc --version && cargo --version
+
+      # 从 tag 取版本号：v0.1.0 -> 0.1.0，写进 tauri.conf.json（与 macOS 流程一致）
+      - name: 同步版本号
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          Write-Host "版本号: $version"
+          $config = Get-Content tauri.conf.json -Raw | ConvertFrom-Json
+          $config.version = $version
+          $config | ConvertTo-Json -Depth 20 | Set-Content tauri.conf.json -Encoding UTF8
+
+      # tauri-action 会安装 Tauri CLI 并按 bundle.targets 中的 nsis / msi 出包；
+      # dmg 目标在 Windows 上会被 Tauri 自动忽略，互不干扰
+      - name: 构建 Tauri 应用并上传 Draft Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: src-tauri
+          # tag 名称带 v 前缀，Release 名称去掉 v，例如 v0.1.0 -> Stockbar Studio 0.1.0
+          tagName: ${{ github.ref_name }}
+          releaseName: "Stockbar Studio ${{ github.ref_name }}"
+          releaseBody: "Windows 自动构建：NSIS 安装包（.exe）与 MSI 安装器。"
+          releaseDraft: true
+          prerelease: false
+          # 不指定路径时上传全部构建产物（nsis/*.exe + msi/*.msi）
+          includeUpdaterJson: false

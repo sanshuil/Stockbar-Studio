@@ -1,0 +1,216 @@
+//! 暴露给前端的 Tauri commands。
+
+use crate::models::{
+    ChartPoint, ExchangeRates, Market, PortfolioSummary, Quote, SearchResult, Stock,
+};
+use crate::services::{exchange, sina, tencent, yahoo};
+use crate::services::search;
+use crate::state::AppState;
+use std::collections::HashMap;
+use tauri::State;
+
+#[tauri::command]
+pub fn list_stocks(state: State<'_, AppState>) -> Vec<Stock> {
+    state.list_stocks()
+}
+
+#[tauri::command]
+pub fn add_stock(
+    state: State<'_, AppState>,
+    symbol: String,
+    name: String,
+    market: Market,
+    cost: f64,
+    shares: f64,
+) -> Result<(), String> {
+    let symbol = symbol.trim().to_string();
+    if symbol.is_empty() {
+        return Err("股票代码不能为空".to_string());
+    }
+    let id = format!("{}:{}", market_code(&market), symbol.to_lowercase());
+    state.add_stock(Stock {
+        id,
+        name,
+        market,
+        symbol,
+        cost,
+        shares,
+    })
+}
+
+#[tauri::command]
+pub fn remove_stock(state: State<'_, AppState>, symbol: String) -> Result<(), String> {
+    state.remove_stock(symbol.trim())
+}
+
+#[tauri::command]
+pub fn update_stock(
+    state: State<'_, AppState>,
+    symbol: String,
+    cost: f64,
+    shares: f64,
+) -> Result<(), String> {
+    state.update_stock(symbol.trim(), cost, shares)
+}
+
+/// A股和美股走新浪，港股走腾讯，两路请求并行发出。
+#[tauri::command]
+pub async fn fetch_quotes(stocks: Vec<Stock>) -> Result<Vec<Quote>, String> {
+    let mut sina_codes = Vec::new();
+    let mut hk_codes = Vec::new();
+    let mut sina_symbols = HashMap::new();
+    let mut hk_symbols = HashMap::new();
+
+    for stock in &stocks {
+        match stock.market {
+            Market::CN => {
+                let code = cn_code(&stock.symbol);
+                sina_symbols.insert(code.clone(), stock.symbol.clone());
+                sina_codes.push(code);
+            }
+            Market::US => {
+                let code = format!("gb_{}", us_ticker(&stock.symbol));
+                sina_symbols.insert(code.clone(), stock.symbol.clone());
+                sina_codes.push(code);
+            }
+            Market::HK => {
+                let code = hk_code(&stock.symbol);
+                hk_symbols.insert(code.clone(), stock.symbol.clone());
+                hk_codes.push(code);
+            }
+        }
+    }
+
+    let (sina_result, hk_result) = tokio::join!(
+        sina::fetch_quotes(&sina_codes),
+        tencent::fetch_quotes(&hk_codes)
+    );
+    let mut quotes = Vec::new();
+    let mut errors = Vec::new();
+
+    match sina_result {
+        Ok(result) => {
+            for mut quote in result {
+                if let Some(original) = sina_symbols.get(&quote.symbol) {
+                    quote.symbol = original.clone();
+                }
+                quotes.push(quote);
+            }
+        }
+        Err(error) => errors.push(error),
+    }
+    match hk_result {
+        Ok(result) => {
+            for mut quote in result {
+                if let Some(original) = hk_symbols.get(&quote.symbol) {
+                    quote.symbol = original.clone();
+                }
+                quotes.push(quote);
+            }
+        }
+        Err(error) => errors.push(error),
+    }
+
+    if quotes.is_empty() && !errors.is_empty() && !stocks.is_empty() {
+        return Err(errors.join("；"));
+    }
+    Ok(quotes)
+}
+
+/// 拉取 USD/CNY 与 HKD/CNY 实时汇率，供前端做多币种盈亏换算。
+#[tauri::command]
+pub async fn fetch_rates() -> Result<ExchangeRates, String> {
+    exchange::fetch_rates().await
+}
+
+#[tauri::command]
+pub async fn fetch_chart(symbol: String, market: Market) -> Result<Vec<ChartPoint>, String> {
+    match market {
+        Market::US => yahoo::fetch_chart(&symbol).await,
+        Market::CN => tencent::fetch_chart(&cn_code(&symbol)).await,
+        Market::HK => tencent::fetch_chart(&hk_code(&symbol)).await,
+    }
+}
+
+#[tauri::command]
+pub async fn search_stocks(keyword: String) -> Result<Vec<SearchResult>, String> {
+    search::search(&keyword).await
+}
+
+/// 根据行情与持仓计算日盈亏、浮动盈亏、市值；未持仓的股票不计入。
+#[tauri::command]
+pub fn get_summary(quotes: Vec<Quote>, stocks: Vec<Stock>) -> PortfolioSummary {
+    let mut summary = PortfolioSummary::default();
+    for stock in &stocks {
+        if stock.cost <= 0.0 || stock.shares <= 0.0 {
+            continue;
+        }
+        let Some(quote) = quotes.iter().find(|item| item.symbol == stock.symbol) else {
+            continue;
+        };
+        summary.day_pnl += quote.price * quote.change_percent / 100.0 * stock.shares;
+        summary.float_pnl += (quote.price - stock.cost) * stock.shares;
+        summary.market_value += quote.price * stock.shares;
+    }
+    // 暂无现金账本，总资产按持仓市值计算。
+    summary.total = summary.market_value;
+    summary
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 设置是否在菜单栏显示实时行情（前端设置项联动）。
+#[tauri::command]
+pub fn set_menubar_display(state: State<'_, AppState>, enabled: bool) {
+    state.set_menubar_display(enabled);
+}
+
+/// 读取菜单栏行情显示开关。
+#[tauri::command]
+pub fn get_menubar_display(state: State<'_, AppState>) -> bool {
+    state.menubar_display()
+}
+
+fn market_code(market: &Market) -> &'static str {
+    match market {
+        Market::CN => "cn",
+        Market::HK => "hk",
+        Market::US => "us",
+    }
+}
+
+fn cn_code(symbol: &str) -> String {
+    let value = symbol.trim().to_lowercase();
+    if value.starts_with("sh") || value.starts_with("sz") || value.starts_with("bj") {
+        return value;
+    }
+    if value.len() == 6 && value.bytes().all(|b| b.is_ascii_digit()) {
+        let prefix = if value.starts_with('5') || value.starts_with('6') || value.starts_with('9') {
+            "sh"
+        } else {
+            "sz"
+        };
+        return format!("{prefix}{value}");
+    }
+    value
+}
+
+fn hk_code(symbol: &str) -> String {
+    let value = symbol.trim().to_lowercase();
+    if value.starts_with("hk") {
+        return value;
+    }
+    let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
+    format!("hk{:0>5}", digits)
+}
+
+fn us_ticker(symbol: &str) -> String {
+    let value = symbol.trim().to_lowercase();
+    value
+        .trim_start_matches("us_")
+        .trim_start_matches("gb_")
+        .to_string()
+}

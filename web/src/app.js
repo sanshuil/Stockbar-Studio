@@ -1,0 +1,734 @@
+/* ============================================================
+   Stockbar Studio — 前端交互逻辑
+   数据源：Tauri IPC（生产）/ Mock 数据（Web 预览）
+   ============================================================ */
+// 用 IIFE 包裹：避免顶层 const 与 Tauri WebView 全局属性（如 isTauri）冲突导致整个脚本解析失败
+(function () {
+'use strict';
+
+// 是否运行在 Tauri 环境
+const isTauri = typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
+// 标记环境：桌面版隐藏模拟菜单栏（真 app 有系统菜单栏），Web 预览保留
+if (isTauri) document.documentElement.setAttribute('data-env', 'desktop');
+
+// ---------- Tauri IPC 适配层 ----------
+// 用 Tauri 2 内置的 __TAURI_INTERNALS__.invoke，无需 npm 包（web 是纯静态页面）。
+// 生产环境调用 Rust commands；纯 Web 预览下返回 null，走 mock 数据。
+function tauriInvoke(cmd, args) {
+  const internals = window.__TAURI_INTERNALS__;
+  if (!internals || typeof internals.invoke !== 'function') {
+    throw new Error('Tauri IPC 不可用');
+  }
+  return internals.invoke(cmd, args || {});
+}
+
+const api = {
+  async listStocks() {
+    if (!isTauri) return null;
+    return tauriInvoke('list_stocks');
+  },
+  async fetchQuotes(stocks) {
+    if (!isTauri) return null;
+    // 前端 stock 结构映射到 Rust Stock（含 id 字段）
+    const payload = stocks.map(s => ({
+      id: s.symbol, name: s.name, market: s.market,
+      symbol: s.symbol, cost: s.cost || 0, shares: s.shares || 0,
+    }));
+    return tauriInvoke('fetch_quotes', { stocks: payload });
+  },
+  async fetchChart(symbol, market) {
+    if (!isTauri) return null;
+    return tauriInvoke('fetch_chart', { symbol, market: market === 'cn' ? 'cn' : market === 'hk' ? 'hk' : 'us' });
+  },
+  async searchStocks(keyword) {
+    if (!isTauri) return null;
+    return tauriInvoke('search_stocks', { keyword });
+  },
+  async addStock(s, cost = 0, shares = 0) {
+    if (!isTauri) return null;
+    return tauriInvoke('add_stock', { symbol: s.symbol, name: s.name, market: s.market === 'cn' ? 'cn' : s.market === 'hk' ? 'hk' : 'us', cost, shares });
+  },
+  async updateStock(symbol, cost, shares) {
+    if (!isTauri) return null;
+    return tauriInvoke('update_stock', { symbol, cost, shares });
+  },
+  async fetchRates() {
+    if (!isTauri) return null;
+    return tauriInvoke('fetch_rates');
+  },
+  async setMenubarDisplay(enabled) {
+    if (!isTauri) return null;
+    return tauriInvoke('set_menubar_display', { enabled });
+  },
+  async getAppVersion() {
+    if (!isTauri) return 'web-preview';
+    return tauriInvoke('get_app_version');
+  },
+};
+
+// 用后端行情合并到前端股票列表（保留持仓信息）
+function mergeQuotes(quotes) {
+  if (!quotes || !quotes.length) return false;
+  const map = new Map(quotes.map(q => [q.symbol, q]));
+  let changed = false;
+  state.stocks.forEach(s => {
+    const q = map.get(s.symbol);
+    if (q) {
+      s.price = q.price;
+      s.change = q.change_percent;
+      if (q.session) s.session = q.session;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+// ---------- Mock 数据（复刻原版截图 + 扩展示例） ----------
+const MOCK_STOCKS = [
+  { symbol: 'sh513130', name: '恒生科技ETF华泰柏瑞', market: 'cn', price: 0.649, change: 0.15, cost: 0.42, shares: 65000, session: '' },
+  { symbol: 'hk03690', name: '美团-W', market: 'hk', price: 80.35, change: 0.44, cost: 58.2, shares: 1200, session: '' },
+  { symbol: 'us_rklb', name: 'RKLB', market: 'us', price: 78.59, change: 10.21, cost: 0, shares: 0, session: '夜盘 74.75  -4.89%' },
+  { symbol: 'us_tsm', name: '台积电', market: 'us', price: 345.98, change: 1.98, cost: 0, shares: 0, session: '夜盘 346.20  +0.06%' },
+  { symbol: 'us_aapl', name: '苹果', market: 'us', price: 228.20, change: 1.84, cost: 195.5, shares: 80, session: '夜盘 229.10  +0.39%' },
+  { symbol: 'us_nvda', name: '英伟达', market: 'us', price: 138.85, change: 3.42, cost: 102.3, shares: 150, session: '夜盘 139.60  +0.54%' },
+  { symbol: 'us_msft', name: '微软', market: 'us', price: 428.90, change: -0.62, cost: 380.0, shares: 40, session: '夜盘 428.20  -0.16%' },
+  { symbol: 'us_tsla', name: '特斯拉', market: 'us', price: 248.50, change: -2.13, cost: 265.0, shares: 60, session: '夜盘 247.80  -0.28%' },
+  { symbol: 'us_amzn', name: '亚马逊', market: 'us', price: 186.34, change: 0.91, cost: 170.0, shares: 55, session: '夜盘 186.90  +0.30%' },
+  { symbol: 'us_googl', name: '谷歌', market: 'us', price: 172.15, change: 1.25, cost: 150.0, shares: 70, session: '夜盘 172.80  +0.38%' },
+  { symbol: 'us_meta', name: 'Meta', market: 'us', price: 512.40, change: -0.35, cost: 480.0, shares: 25, session: '夜盘 511.90  -0.10%' },
+  { symbol: 'us_amd', name: 'AMD', market: 'us', price: 158.20, change: 2.86, cost: 140.0, shares: 90, session: '夜盘 159.10  +0.57%' },
+  { symbol: 'us_pltr', name: 'Palantir', market: 'us', price: 42.80, change: 4.17, cost: 30.0, shares: 200, session: '夜盘 43.10  +0.70%' },
+  { symbol: 'us_coin', name: 'Coinbase', market: 'us', price: 198.60, change: -3.24, cost: 210.0, shares: 30, session: '夜盘 197.90  -0.35%' },
+  { symbol: 'us_smci', name: 'Super Micro', market: 'us', price: 36.45, change: 5.63, cost: 40.0, shares: 100, session: '夜盘 36.80  +0.96%' },
+];
+
+const MARKET_LABEL = { cn: 'A股', hk: '港股', us: '美股' };
+const MARKET_COLOR = { cn: '#ff6b6b', hk: '#f0a742', us: '#5b8def' };
+// 各市场本币符号
+const MARKET_CURRENCY = { cn: '¥', hk: 'HK$', us: '$' };
+// 默认汇率（后端拉取前用此兜底，实测值 2026-12-11）
+const DEFAULT_RATES = { usd_cny: 6.68, hkd_cny: 0.853, updated_at: '' };
+
+const state = {
+  stocks: [...MOCK_STOCKS],
+  filter: 'all',
+  sortByChange: false,
+  colorTheme: localStorage.getItem('sb-color') || 'cn',
+  theme: localStorage.getItem('sb-theme') || 'dark',
+  rates: { ...DEFAULT_RATES },
+  currencyMode: localStorage.getItem('sb-currency') || 'cny', // cny = 统一换算人民币；local = 本币显示
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+// ---------- 涨跌配色 & 汇率换算 ----------
+function pnlClass(v) { return v >= 0 ? 'up' : 'down'; }
+function fmtMoney(v, sign = false, symbol = '¥') {
+  const s = Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (sign ? (v >= 0 ? '+' : '-') : (v < 0 ? '-' : '')) + symbol + ' ' + s;
+}
+function fmtChange(v) { return (v >= 0 ? '+' : '') + v.toFixed(2) + '%'; }
+// 智能价格：低价股（<1）保留 3 位小数，避免 0.649 被显示成 0.65
+function fmtPrice(v) { return v < 1 ? v.toFixed(3) : v.toFixed(2); }
+
+// 时段徽章：盘前/盘中/盘后/夜盘 用颜色区分，一眼看清当前处于哪个时段
+function sessionBadge(text) {
+  const colors = { '盘前': '#5b8def', '盘中': '#34d399', '盘后': '#9d6cf0', '夜盘': '#f0a742' };
+  let label = text.trim();
+  let rest = '';
+  for (const k of Object.keys(colors)) {
+    if (label.startsWith(k)) { rest = label.slice(k.length).trim(); label = k; break; }
+  }
+  const color = colors[label] || 'var(--text-3)';
+  return `<span class="session-badge" style="color:${color}"><i style="background:${color}"></i>${label}</span><span class="session-rest">${rest}</span>`;
+}
+
+// 把某市场的本币金额换算成人民币（cny 模式用）
+function toCNY(amount, market) {
+  if (market === 'us') return amount * state.rates.usd_cny;
+  if (market === 'hk') return amount * state.rates.hkd_cny;
+  return amount; // A股本身就是人民币
+}
+// 按当前显示模式，返回带正确币种符号的金额字符串
+function fmtStockMoney(amount, market, sign = false) {
+  if (state.currencyMode === 'cny') {
+    return fmtMoney(toCNY(amount, market), sign, '¥');
+  }
+  return fmtMoney(amount, sign, MARKET_CURRENCY[market]);
+}
+
+// ---------- 迷你走势 sparkline ----------
+function sparkPoints(seed, up) {
+  let x = seed * 9301 + 49297;
+  const rand = () => { x = (x * 9301 + 49297) % 233280; return x / 233280; };
+  const pts = [];
+  let v = 50;
+  for (let i = 0; i < 24; i++) {
+    v += (rand() - (up ? 0.42 : 0.58)) * 9;
+    v = Math.max(8, Math.min(92, v));
+    pts.push(v);
+  }
+  // 强制趋势方向
+  pts[23] = up ? 82 : 18;
+  return pts;
+}
+function sparkSVG(seed, up) {
+  const pts = sparkPoints(seed, up);
+  const w = 62, h = 22;
+  const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${(i / (pts.length - 1) * w).toFixed(1)} ${(h - p / 100 * h).toFixed(1)}`).join(' ');
+  const color = up ? 'var(--up)' : 'var(--down)';
+  return `<svg class="sparkline" viewBox="0 0 ${w} ${h}"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>`;
+}
+
+// ---------- 渲染股票列表 ----------
+function renderList() {
+  const list = $('#stockList');
+  let stocks = state.stocks.filter(s => state.filter === 'all' || s.market === state.filter);
+  if (state.sortByChange) stocks = [...stocks].sort((a, b) => b.change - a.change);
+
+  const groups = { cn: [], hk: [], us: [] };
+  stocks.forEach(s => groups[s.market].push(s));
+
+  let html = '';
+  for (const m of ['cn', 'hk', 'us']) {
+    if (!groups[m].length) continue;
+    html += `<div class="group-head"><span class="g-market ${m}"></span>${MARKET_LABEL[m]}<span class="g-count">${groups[m].length}</span></div>`;
+    groups[m].forEach((s, i) => {
+      const up = s.change >= 0;
+      // 日盈亏必须保留涨跌符号：昨收 = 现价 /(1+涨跌幅)，当日变动 = 现价 - 昨收
+      const dayPnl = s.cost && s.shares ? s.price * s.change / (100 + s.change) * s.shares : 0;
+      const floatPnl = s.cost && s.shares ? (s.price - s.cost) * s.shares : 0;
+      let pnlText = '';
+      if (s.cost && s.shares) {
+        pnlText = `浮${fmtStockMoney(floatPnl, s.market, true)}  今${fmtStockMoney(dayPnl, s.market, true)}`;
+      } else {
+        pnlText = '未持仓';
+      }
+      html += `
+        <div class="stock-row ${up ? '' : 'is-down'} ${s.cost && s.shares ? 'has-position' : ''}" data-symbol="${s.symbol}">
+          <div class="stock-name">${s.name}</div>
+          <div class="stock-price ${pnlClass(s.change)}">${fmtPrice(s.price)}</div>
+          <div class="stock-code">${s.symbol}</div>
+          <div class="stock-change ${pnlClass(s.change)}">${fmtChange(s.change)}</div>
+          <div class="stock-pnl ${s.cost && s.shares ? pnlClass(floatPnl) : ''}">${pnlText}</div>
+          <div class="stock-session">${s.session ? sessionBadge(s.session) : sparkSVG(s.symbol.length + i, up)}</div>
+          <button class="edit-pos-btn" data-edit="${s.symbol}" title="编辑持仓" aria-label="编辑持仓">
+            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 20h4l10-10-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>`;
+    });
+  }
+  list.innerHTML = html || '<div style="text-align:center;color:var(--text-3);font-size:12px;padding:40px 0">暂无股票，点击添加～</div>';
+
+  $$('.stock-row').forEach(row => {
+    row.addEventListener('click', (e) => {
+      // 点铅笔按钮时只打开持仓编辑，不触发图表
+      if (e.target.closest('.edit-pos-btn')) return;
+      const s = state.stocks.find(x => x.symbol === row.dataset.symbol);
+      if (s) openChart(s);
+    });
+  });
+  $$('.edit-pos-btn').forEach(btn => btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const s = state.stocks.find(x => x.symbol === btn.dataset.edit);
+    if (s) openPosition(s);
+  }));
+}
+
+// ---------- 汇总计算（统一换算成人民币，跨市场才可相加） ----------
+function renderSummary() {
+  let day = 0, float = 0, mv = 0;
+  state.stocks.forEach(s => {
+    if (s.cost && s.shares) {
+      // 先把本币金额换算成人民币，再跨市场汇总
+      day += toCNY(s.price * s.change / (100 + s.change) * s.shares, s.market);
+      float += toCNY((s.price - s.cost) * s.shares, s.market);
+      mv += toCNY(s.price * s.shares, s.market);
+    }
+  });
+  $('#dayPnl').textContent = fmtMoney(day, true, '¥');
+  $('#dayPnl').className = 's-value ' + pnlClass(day);
+  $('#floatPnl').textContent = fmtMoney(float, true, '¥');
+  $('#floatPnl').className = 's-value ' + pnlClass(float);
+  $('#marketValue').textContent = fmtMoney(mv, false, '¥');
+  $('#summaryTotal').textContent = fmtMoney(mv + 80000, false, '¥');
+  // 动态计算各市场 tab 计数（与实际股票列表严格一致）
+  const counts = {
+    all: state.stocks.length,
+    cn: state.stocks.filter(s => s.market === 'cn').length,
+    hk: state.stocks.filter(s => s.market === 'hk').length,
+    us: state.stocks.filter(s => s.market === 'us').length,
+  };
+  $('#countAll').textContent = counts.all;
+  $('#countCn').textContent = counts.cn;
+  $('#countHk').textContent = counts.hk;
+  $('#countUs').textContent = counts.us;
+  // 汇率信息标注
+  const rateEl = $('#rateInfo');
+  if (rateEl) {
+    rateEl.textContent = `汇率 $${state.rates.usd_cny.toFixed(3)} / HK$${state.rates.hkd_cny.toFixed(3)}`;
+  }
+  // 更新菜单栏
+  const top = state.stocks.find(s => s.market === 'us') || state.stocks[0];
+  if (top) {
+    $('#menuBarTicker').innerHTML = `🐂 ${top.name} ${fmtPrice(top.price)} <em class="${pnlClass(top.change)}">${fmtChange(top.change)}</em>`;
+  }
+}
+
+// 拉取实时汇率并刷新显示
+async function refreshRates() {
+  try {
+    const r = await api.fetchRates();
+    if (r && r.usd_cny > 0 && r.hkd_cny > 0) {
+      state.rates = { usd_cny: r.usd_cny, hkd_cny: r.hkd_cny, updated_at: r.updated_at || '' };
+    }
+  } catch (e) { /* 用默认汇率兜底 */ }
+  renderList(); renderSummary();
+}
+
+function refreshTime() {
+  const now = new Date();
+  const t = now.toLocaleTimeString('zh-CN', { hour12: false });
+  $('#updateTime').textContent = '更新于 ' + t;
+  const days = ['周日','周一','周二','周三','周四','周五','周六'];
+  $('#mbClock').textContent = `${days[now.getDay()]} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+}
+
+// ---------- 图表 ----------
+function genChartData(seed, up) {
+  let x = seed * 7919 + 104729;
+  const rand = () => { x = (x * 48271) % 2147483647; return x / 2147483647; };
+  const pts = [];
+  let v = 100;
+  for (let i = 0; i < 120; i++) {
+    v += (rand() - (up ? 0.47 : 0.53)) * 0.6;
+    pts.push({ price: v, avg: 100 + (v - 100) * 0.6 });
+  }
+  return pts;
+}
+
+async function openChart(s) {
+  $('#chartTitle').innerHTML = `${s.name} <span class="chart-code">${s.symbol}</span>`;
+  $('#chartPrice').textContent = fmtPrice(s.price);
+  $('#chartPrice').className = 'chart-price';
+  $('#chartChange').textContent = fmtChange(s.change);
+  $('#chartChange').className = 'chart-change ' + pnlClass(s.change);
+  const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  $('#chartDate').textContent = today;
+  $('#chartSession').textContent = s.market === 'us'
+    ? '04:00–09:30 盘前 · 09:30–16:00 盘中 · 16:00–20:00 盘后 · 20:00–04:00 夜盘 (ET)'
+    : (s.market === 'cn' ? '交易时段 · 09:30 – 15:00' : '交易时段 · 09:30 – 16:00');
+
+  openModal('chartModal');
+
+  // 优先拉取后端真实分时数据，失败或 Web 预览则回退到模拟数据
+  let pts = null;
+  try {
+    const real = await api.fetchChart(s.symbol, s.market);
+    if (real && real.length) {
+      pts = real.map(p => ({ price: p.price, avg: p.avg_price, time: p.time }));
+    }
+  } catch (e) { /* 回退到模拟数据 */ }
+  if (!pts) pts = genChartData(s.symbol.length * 13, s.change >= 0);
+
+  // 弹层可能已被关闭，避免无效绘制
+  if (!$('#chartModal').classList.contains('open')) return;
+  drawChart(pts, s.change >= 0);
+
+  const high = fmtPrice(Math.max(...pts.map(p => p.price)));
+  const low = fmtPrice(Math.min(...pts.map(p => p.price)));
+  const open = fmtPrice(pts[0].price);
+  const vol = (Math.random() * 80 + 20).toFixed(1);
+  $('#chartStats').innerHTML = `
+    <div class="chart-stat"><span class="cs-label">今开</span><span class="cs-value">${open}</span></div>
+    <div class="chart-stat"><span class="cs-label">最高</span><span class="cs-value ${pnlClass(s.change)}">${high}</span></div>
+    <div class="chart-stat"><span class="cs-label">最低</span><span class="cs-value ${pnlClass(-1)}">${low}</span></div>
+    <div class="chart-stat"><span class="cs-label">成交量</span><span class="cs-value">${vol}M</span></div>`;
+}
+
+function drawChart(pts, up) {
+  const canvas = $('#chartCanvas');
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const prices = pts.map(p => p.price);
+  const min = Math.min(...prices) - 0.5, max = Math.max(...prices) + 0.5;
+  const x = i => i / (pts.length - 1) * w;
+  const y = v => h - (v - min) / (max - min) * h;
+  const color = up ? getComputedStyle(document.documentElement).getPropertyValue('--up').trim()
+                   : getComputedStyle(document.documentElement).getPropertyValue('--down').trim();
+
+  // 网格
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--divider').trim();
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const gy = h / 4 * i;
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+  }
+  // 面积渐变
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, color + '44'); grad.addColorStop(1, color + '00');
+  ctx.beginPath();
+  ctx.moveTo(0, y(pts[0].price));
+  pts.forEach((p, i) => ctx.lineTo(x(i), y(p.price)));
+  ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+  // 主线
+  ctx.beginPath();
+  pts.forEach((p, i) => i === 0 ? ctx.moveTo(x(i), y(p.price)) : ctx.lineTo(x(i), y(p.price)));
+  ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.lineJoin = 'round'; ctx.stroke();
+  // 均价线
+  ctx.beginPath();
+  pts.forEach((p, i) => i === 0 ? ctx.moveTo(x(i), y(p.avg)) : ctx.lineTo(x(i), y(p.avg)));
+  ctx.strokeStyle = '#f0a742'; ctx.lineWidth = 1; ctx.globalAlpha = .7; ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  canvas._pts = pts; canvas._x = x; canvas._y = y;
+}
+
+// 图表 tooltip
+$('#chartCanvas')?.addEventListener('mousemove', (e) => {
+  const canvas = $('#chartCanvas');
+  if (!canvas._pts) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const i = Math.max(0, Math.min(canvas._pts.length - 1, Math.round(mx / rect.width * (canvas._pts.length - 1))));
+  const p = canvas._pts[i];
+  const tip = $('#chartTooltip');
+  tip.textContent = `${String(9 + Math.floor(i/4)).padStart(2,'0')}:${String(i%4*15).padStart(2,'0')}  价 ${fmtPrice(p.price)}  均 ${fmtPrice(p.avg)}`;
+  tip.style.left = Math.min(rect.width - 160, Math.max(0, mx + 10)) + 'px';
+  tip.style.top = '8px';
+  tip.style.opacity = '1';
+});
+$('#chartCanvas')?.addEventListener('mouseleave', () => { $('#chartTooltip').style.opacity = '0'; });
+
+// ---------- 弹层 ----------
+function openModal(id) { $('#' + id).classList.add('open'); }
+function closeModal(id) { $('#' + id).classList.remove('open'); }
+$$('[data-close]').forEach(btn => btn.addEventListener('click', () => closeModal(btn.dataset.close)));
+$$('.modal-backdrop').forEach(bg => bg.addEventListener('click', (e) => { if (e.target === bg) closeModal(bg.id); }));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.modal-backdrop.open').forEach(m => closeModal(m.id)); });
+
+// 设置按钮
+$('#settingsBtn')?.addEventListener('click', () => openModal('settingsModal'));
+$('#settingsBtn2')?.addEventListener('click', () => openModal('settingsModal'));
+
+// 主题切换
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('sb-theme', t);
+}
+$('#themeToggle')?.addEventListener('click', () => {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  // 重绘当前图表（如果有）
+  const modal = $('#chartModal');
+  if (modal.classList.contains('open')) {
+    const s = state.stocks[0];
+    if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0);
+  }
+});
+
+// 市场筛选
+$$('.tab').forEach(tab => tab.addEventListener('click', () => {
+  $$('.tab').forEach(t => t.classList.remove('active'));
+  tab.classList.add('active');
+  state.filter = tab.dataset.market;
+  renderList();
+}));
+
+// 排序
+$('#sortBtn')?.addEventListener('click', () => {
+  state.sortByChange = !state.sortByChange;
+  $('#sortLabel').textContent = state.sortByChange ? '还原' : '排序';
+  $('#sortBtn').classList.add('spin');
+  setTimeout(() => $('#sortBtn').classList.remove('spin'), 800);
+  renderList();
+  toast(state.sortByChange ? '已按涨跌幅排序' : '已恢复默认排序');
+});
+
+// ---------- 行情刷新（Tauri 走真实数据源，Web 预览走 mock） ----------
+let lastRefreshSuccess = false;
+
+async function refreshQuotes({ silent = false, spinBtn = false } = {}) {
+  if (spinBtn) $('#refreshBtn')?.classList.add('spin');
+  refreshTime();
+  try {
+    const quotes = await api.fetchQuotes(state.stocks);
+    if (quotes && quotes.length) {
+      lastRefreshSuccess = mergeQuotes(quotes) || lastRefreshSuccess;
+      if (!silent) toast('行情已从数据源刷新');
+    } else {
+      // Web 预览：模拟轻微波动，制造"实时跳动"效果
+      state.stocks.forEach(s => {
+        s.price = Math.max(0.01, s.price * (1 + (Math.random() - .5) * 0.004));
+        s.change += (Math.random() - .5) * .2;
+      });
+      if (!silent) toast('行情已刷新（演示数据）');
+    }
+  } catch (e) {
+    if (!silent) toast('刷新失败：' + (e?.message || e));
+  }
+  renderList(); renderSummary();
+  if (spinBtn) setTimeout(() => $('#refreshBtn')?.classList.remove('spin'), 800);
+}
+
+$('#refreshBtn')?.addEventListener('click', () => refreshQuotes({ spinBtn: true }));
+
+// ---------- 自动刷新定时器 ----------
+let quoteTimer = null;
+let rateTimer = null;
+let autoRefreshSec = parseInt(localStorage.getItem('sb-refresh') || '10', 10);
+
+function setupAutoRefresh(sec) {
+  autoRefreshSec = sec > 0 ? sec : 10;
+  localStorage.setItem('sb-refresh', String(autoRefreshSec));
+  if (quoteTimer) clearInterval(quoteTimer);
+  // 行情自动刷新（静默，不弹 toast）
+  quoteTimer = setInterval(() => refreshQuotes({ silent: true }), autoRefreshSec * 1000);
+  // 汇率每 5 分钟刷新一次（汇率变化慢，无需高频）
+  if (rateTimer) clearInterval(rateTimer);
+  rateTimer = setInterval(refreshRates, 5 * 60 * 1000);
+}
+
+// 退出
+$('#quitBtn')?.addEventListener('click', () => toast('演示模式下不会真正退出哦～'));
+
+// 设置项
+$$('#colorThemeSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  $$('#colorThemeSeg .seg').forEach(s => s.classList.remove('active'));
+  seg.classList.add('active');
+  state.colorTheme = seg.dataset.value;
+  document.documentElement.dataset.color = state.colorTheme;
+  localStorage.setItem('sb-color', state.colorTheme);
+  renderList(); renderSummary();
+}));
+$$('#appearanceSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  $$('#appearanceSeg .seg').forEach(s => s.classList.remove('active'));
+  seg.classList.add('active');
+  applyTheme(seg.dataset.value);
+}));
+$$('#currencySeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  $$('#currencySeg .seg').forEach(s => s.classList.remove('active'));
+  seg.classList.add('active');
+  state.currencyMode = seg.dataset.value;
+  localStorage.setItem('sb-currency', state.currencyMode);
+  renderList(); renderSummary();
+}));
+
+// Agent API 地址一键复制
+$('#apiCopyBtn')?.addEventListener('click', async () => {
+  const url = 'http://127.0.0.1:8371';
+  try {
+    await navigator.clipboard.writeText(url);
+    const btn = $('#apiCopyBtn');
+    btn.textContent = '已复制 ✓';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = '127.0.0.1:8371'; btn.classList.remove('copied'); }, 1800);
+    toast('Agent API 地址已复制');
+  } catch (e) {
+    toast('复制失败，请手动复制：' + url);
+  }
+});
+
+// 刷新间隔 + 菜单栏/自启开关：保存时统一处理
+$('#saveSettingsBtn')?.addEventListener('click', async () => {
+  const sec = parseInt($('#refreshSelect')?.value || '10', 10);
+  setupAutoRefresh(sec);
+  const menubarOn = $('#menuBarSwitch')?.checked ?? true;
+  const launchOn = $('#launchSwitch')?.checked ?? false;
+  localStorage.setItem('sb-menubar', String(menubarOn));
+  localStorage.setItem('sb-launch', String(launchOn));
+  // 通知后端切换菜单栏行情显示
+  try { await api.setMenubarDisplay(menubarOn); } catch (e) { /* Web 预览忽略 */ }
+  closeModal('settingsModal');
+  toast(`设置已保存 · 每 ${sec} 秒自动刷新`);
+});
+
+// 添加股票搜索
+const SEARCH_POOL = [
+  { symbol: 'sh600519', name: '贵州茅台', market: 'cn' },
+  { symbol: 'sz000858', name: '五粮液', market: 'cn' },
+  { symbol: 'hk00700', name: '腾讯控股', market: 'hk' },
+  { symbol: 'hk09988', name: '阿里巴巴-W', market: 'hk' },
+  { symbol: 'us_aapl', name: '苹果', market: 'us' },
+  { symbol: 'us_nvda', name: '英伟达', market: 'us' },
+  { symbol: 'us_tsla', name: '特斯拉', market: 'us' },
+  { symbol: 'us_pltr', name: 'Palantir', market: 'us' },
+];
+async function renderSearch(kw) {
+  const box = $('#searchResults');
+  if (!kw.trim()) { box.innerHTML = '<div class="search-hint">输入关键词搜索 A股 / 港股 / 美股</div>'; return; }
+
+  // 优先走后端搜索，失败或 Web 预览走本地词库
+  let results = null;
+  try {
+    const real = await api.searchStocks(kw);
+    if (real && real.length) {
+      results = real.map(r => ({
+        symbol: r.symbol, name: r.name,
+        market: (r.market || '').toLowerCase().startsWith('cn') ? 'cn'
+              : (r.market || '').toLowerCase().startsWith('hk') ? 'hk' : 'us',
+      }));
+    }
+  } catch (e) { /* 回退本地词库 */ }
+  if (!results) results = SEARCH_POOL.filter(s => s.name.includes(kw) || s.symbol.toLowerCase().includes(kw.toLowerCase()));
+  if (!results.length) { box.innerHTML = '<div class="search-hint">没有找到匹配的股票</div>'; return; }
+
+  box.innerHTML = results.slice(0, 12).map(s => `
+    <div class="search-item" data-symbol="${s.symbol}" data-name="${s.name}" data-market="${s.market}">
+      <div><div class="si-name">${s.name}</div><div class="si-code">${s.symbol} · ${MARKET_LABEL[s.market]}</div></div>
+      <span class="si-add">+ 添加</span>
+    </div>`).join('');
+  $$('.search-item').forEach(item => item.addEventListener('click', async () => {
+    const sym = item.dataset.symbol;
+    if (!state.stocks.find(s => s.symbol === sym)) {
+      const added = { symbol: sym, name: item.dataset.name, market: item.dataset.market, price: 100, change: 0, cost: 0, shares: 0, session: '' };
+      state.stocks.push(added);
+      await api.addStock(added); // 持久化到后端（Web 预览下为空操作）
+      renderList(); renderSummary();
+      toast(`已添加 ${item.dataset.name}`);
+    } else toast('该股票已在列表中');
+    closeModal('addModal');
+    $('#searchInput').value = '';
+    renderSearch('');
+  }));
+}
+$('#searchInput')?.addEventListener('input', e => renderSearch(e.target.value));
+// 通过 plus 按钮打开添加弹层（工具栏改造：长按刷新？这里用快捷入口）
+document.addEventListener('keydown', e => {
+  if (e.key === 'n' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); openModal('addModal'); $('#searchInput').focus(); }
+});
+// 首次展示提示
+setTimeout(() => toast('⌘N 添加股票 · 点击行看分时图'), 1200);
+
+// ---------- 持仓编辑 ----------
+let editingSymbol = null;
+
+function openPosition(s) {
+  editingSymbol = s.symbol;
+  $('#positionTitle').textContent = `编辑 ${s.name} 持仓`;
+  $('#positionSub').textContent = `${s.symbol} · 现价 ${fmtPrice(s.price)}`;
+  $('#costInput').value = s.cost || '';
+  $('#sharesInput').value = s.shares || '';
+  updatePositionPreview();
+  openModal('positionModal');
+  setTimeout(() => $('#costInput').focus(), 100);
+}
+
+function updatePositionPreview() {
+  const cost = parseFloat($('#costInput').value);
+  const shares = parseFloat($('#sharesInput').value);
+  const box = $('#positionPreview');
+  if (isNaN(cost) || isNaN(shares) || cost <= 0 || shares <= 0) {
+    box.textContent = '填写成本价与股数后，实时显示浮动盈亏';
+    box.classList.remove('has-value');
+    return;
+  }
+  const s = state.stocks.find(x => x.symbol === editingSymbol);
+  if (!s) return;
+  const floatPnl = (s.price - cost) * shares;
+  const pct = ((s.price - cost) / cost * 100);
+  box.innerHTML = `持仓成本 ${fmtStockMoney(cost * shares, s.market)} · 现价 ${fmtStockMoney(s.price * shares, s.market)}<br>浮动盈亏 <span class="${pnlClass(floatPnl)}">${fmtStockMoney(floatPnl, s.market, true)} (${fmtChange(pct)})</span>`;
+  box.classList.add('has-value');
+}
+
+$('#costInput')?.addEventListener('input', updatePositionPreview);
+$('#sharesInput')?.addEventListener('input', updatePositionPreview);
+
+$('#savePositionBtn')?.addEventListener('click', async () => {
+  const cost = parseFloat($('#costInput').value);
+  const shares = parseFloat($('#sharesInput').value);
+  if (isNaN(cost) || cost < 0) { toast('请输入有效的成本价'); return; }
+  if (isNaN(shares) || shares < 0) { toast('请输入有效的股数'); return; }
+  const s = state.stocks.find(x => x.symbol === editingSymbol);
+  if (!s) return;
+  s.cost = cost; s.shares = shares;
+  try { await api.updateStock(editingSymbol, cost, shares); } catch (e) { /* 预览模式忽略 */ }
+  closeModal('positionModal');
+  renderList(); renderSummary();
+  toast(cost && shares ? `已保存 ${s.name} 持仓` : `已清除 ${s.name} 持仓`);
+});
+
+$('#clearPositionBtn')?.addEventListener('click', async () => {
+  $('#costInput').value = '';
+  $('#sharesInput').value = '';
+  const s = state.stocks.find(x => x.symbol === editingSymbol);
+  if (s) { s.cost = 0; s.shares = 0; }
+  try { await api.updateStock(editingSymbol, 0, 0); } catch (e) { /* 预览模式忽略 */ }
+  closeModal('positionModal');
+  renderList(); renderSummary();
+  toast('持仓已清除');
+});
+
+// ---------- Toast ----------
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+// ---------- 托盘菜单事件（点击菜单项 → 打开对应 K 线 / 刷新） ----------
+function setupTrayListeners() {
+  if (!isTauri || !window.__TAURI__?.event) return;
+  const { listen } = window.__TAURI__.event;
+  // 点击托盘菜单里的某只股票：打开该股票的分时（K 线）详情
+  listen('tray-open-stock', (e) => {
+    const symbol = e.payload;
+    const s = state.stocks.find(x => x.symbol === symbol);
+    if (s) openChart(s);
+  });
+  // 托盘菜单「刷新行情」
+  listen('tray-refresh', () => refreshQuotes({ spinBtn: true }));
+}
+
+// ---------- 初始化 ----------
+async function init() {
+  document.documentElement.dataset.theme = state.theme;
+  document.documentElement.dataset.color = state.colorTheme;
+  $$('#appearanceSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.theme));
+  $$('#colorThemeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.colorTheme));
+  $$('#currencySeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.currencyMode));
+
+  // Tauri 环境：拉取实时汇率 + 加载持久化股票列表 + 拉取真实行情
+  await refreshRates();
+  try {
+    const saved = await api.listStocks();
+    if (saved && saved.length) {
+      state.stocks = saved.map(s => ({
+        symbol: s.symbol, name: s.name,
+        market: (s.market || 'US').toLowerCase().startsWith('cn') ? 'cn'
+              : (s.market || 'US').toLowerCase().startsWith('hk') ? 'hk' : 'us',
+        price: 0, change: 0, cost: s.cost || 0, shares: s.shares || 0, session: '',
+      }));
+      const quotes = await api.fetchQuotes(saved);
+      if (quotes) mergeQuotes(quotes);
+    }
+  } catch (e) { /* 回退到 mock 数据 */ }
+
+  // 还原刷新间隔 + 开关设置并启动自动刷新
+  const savedSec = localStorage.getItem('sb-refresh') || '10';
+  if ($('#refreshSelect')) $('#refreshSelect').value = savedSec;
+  if ($('#menuBarSwitch')) $('#menuBarSwitch').checked = localStorage.getItem('sb-menubar') !== 'false';
+  if ($('#launchSwitch')) $('#launchSwitch').checked = localStorage.getItem('sb-launch') === 'true';
+  setupAutoRefresh(autoRefreshSec);
+  setupTrayListeners();
+  // 时钟每秒更新改为 30 秒（够用且省资源）
+  setInterval(refreshTime, 30000);
+  window.addEventListener('resize', () => {
+    const modal = $('#chartModal');
+    if (modal.classList.contains('open')) {
+      const s = state.stocks[0];
+      if (s) drawChart(genChartData(s.symbol.length * 13, s.change >= 0), s.change >= 0);
+    }
+  });
+}
+init();
+})();

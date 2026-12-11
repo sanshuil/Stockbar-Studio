@@ -1,0 +1,30 @@
+[package]
+name = "stockbar-studio"
+version = "0.1.0"
+description = "Stockbar Studio - 跨平台菜单栏股票行情面板"
+authors = ["sanshuil"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "stockbar_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
+tracing = "0.1"
+encoding_rs = "0.8"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
