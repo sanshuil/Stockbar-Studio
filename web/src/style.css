@@ -772,3 +772,8 @@ html[data-env="web"] body[data-view="detail"] .toolbar { grid-area: foot; }
   }
   html[data-env="web"] body[data-view="detail"] .detail-sidebar .widget { flex: 1 1 150px; }
 }
+
+/* 多行容器的金额遮罩：模糊处理，保留结构不破坏 HTML */
+html[data-privacy="hidden"] [data-amount-mask] {
+  filter: blur(5px); user-select: none; pointer-events: none;
+}

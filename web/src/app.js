@@ -298,7 +298,7 @@ function renderSummary() {
   // 更新菜单栏
   const top = state.stocks.find(s => s.market === 'us') || state.stocks[0];
   if (top) {
-    $('#menuBarTicker').innerHTML = `🐂 ${top.name} ${fmtPrice(top.price)} <em class="${pnlClass(top.change)}">${fmtChange(top.change)}</em>`;
+    $('#menuBarTicker').innerHTML = `🐂 ${top.name} <em class="${pnlClass(top.change)}">${fmtChange(top.change)}</em>`;
   }
   applyPrivacy();
 
@@ -405,6 +405,7 @@ async function openChart(s) {
     <div class="chart-stat"><span class="cs-label">最高</span><span class="cs-value ${pnlClass(s.change)}">${high}</span></div>
     <div class="chart-stat"><span class="cs-label">最低</span><span class="cs-value ${pnlClass(-1)}">${low}</span></div>
     <div class="chart-stat"><span class="cs-label">成交量</span><span class="cs-value">${vol}M</span></div>`;
+  applyPrivacy();
 }
 
 function drawChart(pts, up, market) {
@@ -486,7 +487,10 @@ $('#chartCanvas')?.addEventListener('mousemove', (e) => {
   const i = Math.max(0, Math.min(canvas._pts.length - 1, Math.round(mx / rect.width * (canvas._pts.length - 1))));
   const p = canvas._pts[i];
   const tip = $('#chartTooltip');
-  tip.textContent = `${String(9 + Math.floor(i/4)).padStart(2,'0')}:${String(i%4*15).padStart(2,'0')}  价 ${fmtPrice(p.price)}  均 ${fmtPrice(p.avg)}`;
+  const timeLabel = `${String(9 + Math.floor(i/4)).padStart(2,'0')}:${String(i%4*15).padStart(2,'0')}`;
+  tip.textContent = privacyHidden
+    ? `${timeLabel}  价 ••••  均 ••••`
+    : `${timeLabel}  价 ${fmtPrice(p.price)}  均 ${fmtPrice(p.avg)}`;
   tip.style.left = Math.min(rect.width - 160, Math.max(0, mx + 10)) + 'px';
   tip.style.top = '8px';
   tip.style.opacity = '1';
@@ -846,9 +850,9 @@ async function shareStock(s) {
   if (!s) return;
   const lines = [
     `【Stockbar Studio · 个股 ${shareStamp()}】`,
-    `${s.name}（${s.symbol}）  ${fmtPrice(s.price)}  ${fmtChange(s.change)}`,
+    `${s.name}（${s.symbol}）  ${hideAmount(fmtPrice(s.price))}  ${fmtChange(s.change)}`,
     s.cost && s.shares
-      ? `持仓 ${s.shares} 股 · 成本 ${fmtPrice(s.cost)} · 浮盈 ${hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true))}`
+      ? `持仓 ${hideAmount(s.shares + ' 股')} · 成本 ${hideAmount(fmtPrice(s.cost))} · 浮盈 ${hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true))}`
       : '未持仓',
     '— 行情仅供参考，不构成投资建议',
   ];
@@ -1111,6 +1115,7 @@ function updatePositionPreview() {
   if (isNaN(cost) || isNaN(shares) || cost <= 0 || shares <= 0) {
     box.textContent = '填写成本价与股数后，实时显示浮动盈亏';
     box.classList.remove('has-value');
+    applyPrivacy();
     return;
   }
   const s = state.stocks.find(x => x.symbol === editingSymbol);
@@ -1119,6 +1124,7 @@ function updatePositionPreview() {
   const pct = ((s.price - cost) / cost * 100);
   box.innerHTML = `持仓成本 ${fmtStockMoney(cost * shares, s.market)} · 现价 ${fmtStockMoney(s.price * shares, s.market)}<br>浮动盈亏 <span class="${pnlClass(floatPnl)}">${fmtStockMoney(floatPnl, s.market, true)} (${fmtChange(pct)})</span>`;
   box.classList.add('has-value');
+  applyPrivacy();
 }
 
 $('#costInput')?.addEventListener('input', updatePositionPreview);

@@ -195,7 +195,7 @@
         <div>
           <h2 id="chartTitle">台积电 <span class="chart-code" id="chartCode">us_tsm</span></h2>
           <div class="chart-price-row">
-            <span class="chart-price" id="chartPrice">345.98</span>
+            <span class="chart-price" id="chartPrice" data-amount>345.98</span>
             <span class="chart-change up" id="chartChange">+1.98%</span>
           </div>
         </div>
@@ -209,7 +209,7 @@
         <div class="chart-crosshair-h" id="crossH"></div>
         <div class="chart-tooltip" id="chartTooltip"></div>
       </div>
-      <div class="chart-stats" id="chartStats"></div>
+      <div class="chart-stats" id="chartStats" data-amount-mask></div>
     </div>
   </div>
 
@@ -304,7 +304,7 @@
       <div class="modal-head">
         <div>
           <h2 id="positionTitle">编辑持仓</h2>
-          <div class="position-sub" id="positionSub">设置成本价与股数，实时计算盈亏</div>
+          <div class="position-sub" id="positionSub" data-amount>设置成本价与股数，实时计算盈亏</div>
         </div>
         <button class="close-btn" data-close="positionModal" aria-label="关闭">&times;</button>
       </div>
@@ -313,7 +313,7 @@
         <div class="field-wrap"><span class="field-prefix">¥</span><input type="number" id="costInput" step="0.01" min="0" placeholder="例如 195.50"></div>
         <label class="field-label" for="sharesInput">持仓股数</label>
         <div class="field-wrap"><input type="number" id="sharesInput" step="1" min="0" placeholder="例如 100"><span class="field-suffix">股</span></div>
-        <div class="position-preview" id="positionPreview">填写后将实时显示浮动盈亏</div>
+        <div class="position-preview" id="positionPreview" data-amount-mask>填写后将实时显示浮动盈亏</div>
       </div>
       <div class="modal-foot position-foot">
         <button class="ghost-btn" id="clearPositionBtn">清除持仓</button>
