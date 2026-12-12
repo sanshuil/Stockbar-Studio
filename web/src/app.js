@@ -233,10 +233,10 @@ function renderList() {
       html += `
         <div class="stock-row ${up ? '' : 'is-down'} ${s.cost && s.shares ? 'has-position' : ''}" data-symbol="${s.symbol}">
           <div class="stock-name">${s.name}</div>
-          <div class="stock-price ${pnlClass(s.change)}">${fmtPrice(s.price)}</div>
+          <div class="stock-price ${pnlClass(s.change)}" data-amount>${fmtPrice(s.price)}</div>
           <div class="stock-code">${s.symbol}</div>
           <div class="stock-change ${pnlClass(s.change)}">${fmtChange(s.change)}</div>
-          <div class="stock-pnl ${s.cost && s.shares ? pnlClass(floatPnl) : ''}">${pnlText}</div>
+          <div class="stock-pnl ${s.cost && s.shares ? pnlClass(floatPnl) : ''}" data-amount>${pnlText}</div>
           <div class="stock-session">${s.session ? sessionBadge(s.session) : sparkSVG(s.symbol.length + i, up)}</div>
           <button class="edit-pos-btn" data-edit="${s.symbol}" title="编辑持仓" aria-label="编辑持仓">
             <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 20h4l10-10-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -259,6 +259,7 @@ function renderList() {
     const s = state.stocks.find(x => x.symbol === btn.dataset.edit);
     if (s) openPosition(s);
   }));
+  applyPrivacy();
 }
 
 // ---------- 汇总计算（统一换算成人民币，跨市场才可相加） ----------
@@ -299,6 +300,7 @@ function renderSummary() {
   if (top) {
     $('#menuBarTicker').innerHTML = `🐂 ${top.name} ${fmtPrice(top.price)} <em class="${pnlClass(top.change)}">${fmtChange(top.change)}</em>`;
   }
+  applyPrivacy();
 
   // ---- 详细模式 widget 数据 ----
   const total = mv + 80000;
@@ -366,6 +368,7 @@ function genChartData(seed, up) {
 }
 
 async function openChart(s) {
+  state.chartStock = s;
   $('#chartTitle').innerHTML = `${s.name} <span class="chart-code">${s.symbol}</span>`;
   $('#chartPrice').textContent = fmtPrice(s.price);
   $('#chartPrice').className = 'chart-price';
@@ -702,9 +705,9 @@ function renderEtf(b) {
     const scale = r.scale === null || r.scale === undefined ? '' : ` · 规模 ${Math.round(r.scale)}亿`;
     return `<div class="etf-row" data-symbol="${r.symbol}">
       <div class="er-name"><b>${r.name}</b><span>${r.index_name} · ${r.symbol.slice(2)}${scale}</span></div>
-      <div class="er-cell"><b>${fmtYi(r.amount)}</b><span>成交额</span></div>
+      <div class="er-cell"><b data-amount>${fmtYi(r.amount)}</b><span>成交额</span></div>
       <div class="er-cell"><b class="${hot ? 'up' : ''}">${r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×'}</b><span>较20日均</span></div>
-      <div class="er-cell"><b class="${netCls}">${fmtSgnYi(r.active_net)}</b><span>主动净买入</span></div>
+      <div class="er-cell"><b class="${netCls}" data-amount>${fmtSgnYi(r.active_net)}</b><span>主动净买入</span></div>
       <div class="er-cell"><b class="${pnlClass(r.change_percent)}">${fmtSgnPct(r.change_percent)}</b><span>涨跌</span></div>
       ${etfSparkSvg(r.sparkline, r.amount)}
     </div>`;
@@ -712,6 +715,7 @@ function renderEtf(b) {
   const head = (text, note) => `<div class="etf-group">${text}<span>${note}</span></div>`;
   box.innerHTML = head('宽基核心池', '计入合计口径') + (core.map(row).join('') || '<div class="etf-empty">暂无数据</div>')
     + head('扩展观察', '仅作对照') + (ext.map(row).join('') || '<div class="etf-empty">暂无数据</div>');
+  applyPrivacy();
 }
 
 // Web 预览用的演示数据，结构与后端 EtfBoard 一致。
@@ -761,6 +765,120 @@ async function refreshEtf({ silent = false } = {}) {
     if (!silent) toast('ETF 看板刷新失败：' + (e?.message || e));
   }
 }
+
+// ---------- 隐私：隐藏金额（分享文本同步打码） ----------
+let privacyHidden = localStorage.getItem('sb-privacy') === 'hidden';
+
+function applyPrivacy() {
+  document.documentElement.setAttribute('data-privacy', privacyHidden ? 'hidden' : 'show');
+  $$('[data-amount]').forEach(el => {
+    if (privacyHidden) {
+      // 渲染函数会重写 textContent：只要当前不是遮罩值，就记录新的原始值
+      if (el.textContent !== '•••••') el.dataset.orig = el.textContent;
+      el.textContent = '•••••';
+      el.classList.add('masked');
+    } else if (el.dataset.orig !== undefined) {
+      el.textContent = el.dataset.orig;
+      delete el.dataset.orig;
+      el.classList.remove('masked');
+    }
+  });
+}
+function setPrivacy(hidden) {
+  privacyHidden = hidden;
+  localStorage.setItem('sb-privacy', hidden ? 'hidden' : 'show');
+  applyPrivacy();
+  toast(hidden ? '金额已隐藏' : '金额已显示');
+}
+$('#privacyToggle')?.addEventListener('click', () => setPrivacy(!privacyHidden));
+// 遮罩状态下也从缓存的原始值生成分享文本
+function rawText(sel) {
+  const el = $(sel);
+  if (!el) return '—';
+  return el.dataset.orig !== undefined ? el.dataset.orig : el.textContent;
+}
+function hideAmount(v) { return privacyHidden ? '••••' : v; }
+function shareStamp() {
+  const d = new Date(), pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// ---------- 一键分享：复制排版好的文本到剪贴板 ----------
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* 回退到 execCommand */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  ta.remove();
+  return ok;
+}
+async function finishShare(text) {
+  const ok = await copyText(text);
+  toast(ok ? '已复制到剪贴板，去粘贴分享吧～' : '复制失败，请检查浏览器剪贴板权限');
+}
+
+async function sharePortfolio() {
+  const mv = rawText('#summaryTotal'), day = rawText('#dayPnl'), flt = rawText('#floatPnl');
+  const held = state.stocks
+    .filter(x => x.cost && x.shares)
+    .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
+    .slice(0, 3)
+    .map(x => `· ${x.name} ${fmtChange(x.change)}${privacyHidden ? '' : '  ' + fmtStockMoney((x.price - x.cost) * x.shares, x.market, true)}`);
+  const lines = [
+    `【Stockbar Studio · 持仓快照 ${shareStamp()}】`,
+    `总市值 ${hideAmount(mv)} ｜ 今日 ${hideAmount(day)} ｜ 浮盈 ${hideAmount(flt)}`,
+    ...(held.length ? ['主要持仓：', ...held] : []),
+    '— 数据来自 Stockbar Studio，仅供参考，不构成投资建议',
+  ];
+  await finishShare(lines.join('\n'));
+}
+
+async function shareStock(s) {
+  if (!s) return;
+  const lines = [
+    `【Stockbar Studio · 个股 ${shareStamp()}】`,
+    `${s.name}（${s.symbol}）  ${fmtPrice(s.price)}  ${fmtChange(s.change)}`,
+    s.cost && s.shares
+      ? `持仓 ${s.shares} 股 · 成本 ${fmtPrice(s.cost)} · 浮盈 ${hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true))}`
+      : '未持仓',
+    '— 行情仅供参考，不构成投资建议',
+  ];
+  await finishShare(lines.join('\n'));
+}
+
+async function shareEtf() {
+  if (!etfBoard) {
+    toast('ETF 看板还没加载好，稍等一下喵');
+    return;
+  }
+  const b = etfBoard;
+  const verdict = buildEtfVerdict(b);
+  const top = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 3)
+    .map(r => `${r.name} ${r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×'}`);
+  const lines = [
+    `【Stockbar Studio · 国家队动向 ${b.date} ${b.state === 'trading' ? '盘中' : '收盘'}】`,
+    verdict.title,
+    `核心池成交额 ${hideAmount(fmtYi(b.amount) + ' 亿')} · 为 20 日均额的 ${b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + ' 倍'} · 主动净买入 ${hideAmount(fmtSgnYi(b.net) + ' 亿')}`,
+    ...(top.length ? ['放量前列：' + top.join('、')] : []),
+    '※ 量价推测，不构成对任何机构当日交易的确认',
+  ];
+  await finishShare(lines.join('\n'));
+}
+
+$('#shareBtn')?.addEventListener('click', () => state.filter === 'etf' ? shareEtf() : sharePortfolio());
+$('#sharePortfolioBtn')?.addEventListener('click', sharePortfolio);
+$('#shareEtfBtn')?.addEventListener('click', shareEtf);
+$('#shareStockBtn')?.addEventListener('click', () => shareStock(state.chartStock));
+applyPrivacy();
 
 // ---------- 自动刷新定时器 ----------
 let quoteTimer = null;

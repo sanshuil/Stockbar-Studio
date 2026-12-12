@@ -712,3 +712,63 @@ html[data-env="web"] body[data-view="compact"] .panel {
   width: min(100vw, var(--panel-w)); margin: 0 auto;
 }
 @media (max-width: 560px) { html[data-env="web"] body { padding: 0; } }
+
+/* ---------- 精简侧栏（详细模式） ---------- */
+body[data-view="detail"] .detail-sidebar { gap: 8px; overflow-y: auto; }
+.widget { padding: 9px 10px; }
+.widget-title { margin-bottom: 4px; font-size: 9.5px; }
+.widget-hero { font-size: 15px; line-height: 1.2; }
+.widget-rows { gap: 2px; margin-top: 5px; }
+.widget-rows > div { font-size: 10px; line-height: 1.4; }
+.widget-rows > div b { font-size: 10.5px; }
+#marketDist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+#marketDist > div { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+#marketDist .dist-bar { width: 100%; margin: 0; }
+#pnlRank > div:nth-child(n+3) { display: none; }
+
+/* ---------- 分享 & 隐藏金额 ---------- */
+.mini-share {
+  margin-left: auto; padding: 3px 8px; flex: none;
+  border: 1px solid var(--card-border); border-radius: 6px;
+  background: var(--chip-bg); color: var(--text-2);
+  font-size: 10px; font-weight: 600; cursor: pointer;
+  transition: color .18s var(--ease), border-color .18s var(--ease);
+}
+.mini-share:hover { color: var(--accent); border-color: var(--accent); }
+#etfVerdict .mini-share { margin: 6px 0 0; align-self: flex-start; }
+.modal-head .mini-share { margin-left: auto; margin-right: 8px; }
+.ico-eye-off { display: none; }
+html[data-privacy="hidden"] .ico-eye { display: none; }
+html[data-privacy="hidden"] .ico-eye-off { display: block; }
+html[data-privacy="hidden"] #privacyToggle { color: var(--accent); }
+[data-amount].masked { color: var(--text-3) !important; letter-spacing: 1px; }
+
+/* ---------- Web 预览：允许整页滚动，不再把内容裁在 100vh 内 ---------- */
+html[data-env="web"] body { overflow-x: hidden; overflow-y: auto; }
+html[data-env="web"] .panel { height: auto; min-height: 100vh; }
+html[data-env="web"] .stock-list,
+html[data-env="web"] .etf-list { max-height: none; overflow: visible; }
+html[data-env="web"] body[data-view="detail"] .panel { height: auto; min-height: 100vh; }
+
+/* 铺满规则之后恢复详细模式的左右两栏（避免侧栏堆到顶部占满整行） */
+html[data-env="web"] body[data-view="detail"] .panel {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: auto auto auto;
+  grid-template-areas:
+    "hdr hdr"
+    "side main"
+    "foot foot";
+  gap: 12px;
+}
+html[data-env="web"] body[data-view="detail"] .panel-header { grid-area: hdr; }
+html[data-env="web"] body[data-view="detail"] .detail-sidebar { grid-area: side; }
+html[data-env="web"] body[data-view="detail"] .content-main { grid-area: main; }
+html[data-env="web"] body[data-view="detail"] .toolbar { grid-area: foot; }
+@media (max-width: 700px) {
+  html[data-env="web"] body[data-view="detail"] .panel { grid-template-columns: 1fr; grid-template-areas: "hdr" "side" "main" "foot"; }
+  html[data-env="web"] body[data-view="detail"] .detail-sidebar {
+    flex-direction: row; flex-wrap: wrap; gap: 8px;
+  }
+  html[data-env="web"] body[data-view="detail"] .detail-sidebar .widget { flex: 1 1 150px; }
+}
