@@ -377,7 +377,7 @@ async function openChart(s) {
   const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
   $('#chartDate').textContent = today;
   $('#chartSession').textContent = s.market === 'us'
-    ? '04:00–09:30 盘前 · 09:30–16:00 盘中 · 16:00–20:00 盘后 · 20:00–04:00 夜盘 (ET)'
+    ? '夜盘 21:00–04:00 · 盘前 04:00–09:30 · 盘中 09:30–16:00 · 盘后 16:00–20:00 · 休市 20:00–21:00 (ET，23/5)'
     : (s.market === 'cn' ? '交易时段 · 09:30 – 15:00' : '交易时段 · 09:30 – 16:00');
 
   openModal('chartModal');
@@ -802,7 +802,13 @@ function rawText(sel) {
   if (!el) return '—';
   return el.dataset.orig !== undefined ? el.dataset.orig : el.textContent;
 }
-function hideAmount(v) { return privacyHidden ? '••••' : v; }
+// 分享弹层打开时以「分享隐私」开关为准；否则跟随全局眼睛开关
+let sharePrivate = false;
+function hideAmount(v) {
+  const modal = $('#shareModal');
+  const masked = modal && modal.classList.contains('open') ? sharePrivate : privacyHidden;
+  return masked ? '••••' : v;
+}
 function shareStamp() {
   const d = new Date(), pad = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -1020,6 +1026,9 @@ function openShareCard(kind) {
   if (kind === 'stock' && !state.chartStock) { return; }
   if (kind === 'stock') closeModal('chartModal');
   shareKind = kind;
+  // 分享隐私默认跟随全局设置，但可在弹层内单独切换
+  sharePrivate = privacyHidden;
+  $$('#sharePrivacySeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === (sharePrivate ? 'hide' : 'show')));
   $('#shareModalTitle').textContent = kind === 'etf' ? '分享 · 国家队动向' : kind === 'stock' ? '分享 · 个股' : '分享 · 持仓快照';
   drawShareCard(kind);
   openModal('shareModal');
@@ -1041,6 +1050,14 @@ $('#shareDownloadBtn')?.addEventListener('click', () => {
   a.click();
   toast('卡片图片已保存');
 });
+$$('#sharePrivacySeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  $$('#sharePrivacySeg .seg').forEach(s => s.classList.remove('active'));
+  seg.classList.add('active');
+  sharePrivate = seg.dataset.value === 'hide';
+  // 卡片实时重绘；分享文字在点击复制时也会读取同一开关
+  drawShareCard(shareKind);
+  toast(sharePrivate ? '分享内容已隐藏金额' : '分享内容显示金额');
+}));
 $('#shareCopyImageBtn')?.addEventListener('click', async () => {
   try {
     const blob = await new Promise(resolve => $('#shareCanvas').toBlob(resolve, 'image/png'));
@@ -1414,8 +1431,10 @@ async function init() {
   applyViewMode(state.viewMode); // 还原模式并同步窗口尺寸（保证模式与窗口一致）
   setupAutoRefresh(autoRefreshSec);
   setupTrayListeners();
-  // 深链预览：?share=portfolio|stock|etf 自动弹出对应分享卡片
-  const shareParam = new URLSearchParams(location.search).get('share');
+  // 深链预览：?share=portfolio|stock|etf 自动弹出对应分享卡片，privacy=hide 可预览打码效果
+  const params = new URLSearchParams(location.search);
+  if (params.get('privacy') === 'hide' && !privacyHidden) setPrivacy(true);
+  const shareParam = params.get('share');
   if (['portfolio', 'stock', 'etf'].includes(shareParam)) {
     if (shareParam === 'stock') state.chartStock = state.stocks[0];
     const show = () => setTimeout(() => openShareCard(shareParam), 500);

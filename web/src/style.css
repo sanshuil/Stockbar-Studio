@@ -791,3 +791,12 @@ html[data-privacy="hidden"] [data-amount-mask] {
 }
 .share-foot { display: flex; gap: 8px; }
 .share-foot button { flex: 1; }
+
+/* 分享弹层：独立隐私开关（不影响界面全局设置） */
+.share-privacy-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 10px 0 4px; padding: 0 2px;
+  font-size: 11.5px; color: var(--text-2); font-weight: 600;
+}
+.share-privacy-row .segmented { flex: none; }
+.share-privacy-row .seg { padding: 5px 12px; }
