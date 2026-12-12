@@ -322,6 +322,24 @@
     </div>
   </div>
 
+  <!-- 分享卡片弹层 -->
+  <div class="modal-backdrop" id="shareModal" aria-hidden="true">
+    <div class="modal share-modal">
+      <div class="modal-head">
+        <h2 id="shareModalTitle">分享卡片</h2>
+        <button class="close-btn" data-close="shareModal" aria-label="关闭">&times;</button>
+      </div>
+      <div class="share-card-wrap">
+        <canvas id="shareCanvas" width="900" height="1200"></canvas>
+      </div>
+      <div class="modal-foot share-foot">
+        <button class="ghost-btn" id="shareCopyTextBtn">复制文字</button>
+        <button class="ghost-btn" id="shareDownloadBtn">保存图片</button>
+        <button class="primary-btn" id="shareCopyImageBtn">复制图片</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast 提示 -->
   <div class="toast" id="toast"></div>
 

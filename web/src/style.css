@@ -777,3 +777,17 @@ html[data-env="web"] body[data-view="detail"] .toolbar { grid-area: foot; }
 html[data-privacy="hidden"] [data-amount-mask] {
   filter: blur(5px); user-select: none; pointer-events: none;
 }
+
+/* ---------- 分享卡片弹层 ---------- */
+.share-modal { width: min(520px, 94vw); max-height: 92vh; display: flex; flex-direction: column; }
+.share-card-wrap {
+  flex: 1; min-height: 0; overflow: auto; text-align: center;
+  padding: 4px 16px 10px;
+  background: var(--card-bg); border-radius: var(--radius-sm);
+}
+.share-card-wrap canvas {
+  display: block; width: 100%; height: auto; max-width: 390px; margin: 0 auto;
+  border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.3);
+}
+.share-foot { display: flex; gap: 8px; }
+.share-foot button { flex: 1; }

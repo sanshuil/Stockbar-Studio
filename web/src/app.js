@@ -879,10 +879,179 @@ async function shareEtf() {
   await finishShare(lines.join('\n'));
 }
 
-$('#shareBtn')?.addEventListener('click', () => state.filter === 'etf' ? shareEtf() : sharePortfolio());
-$('#sharePortfolioBtn')?.addEventListener('click', sharePortfolio);
-$('#shareEtfBtn')?.addEventListener('click', shareEtf);
-$('#shareStockBtn')?.addEventListener('click', () => shareStock(state.chartStock));
+// ---------- 分享卡片：Canvas 绘制成 PNG（参考开源 share-card 的排版思路：
+// 品牌头 → 主视觉数字 → 指标格 → 明细行 → 免责声明），一键复制图片或保存 ----------
+let shareKind = 'portfolio';
+
+function scRound(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function scText(ctx, text, x, y, size, color, weight = '400', align = 'left') {
+  ctx.font = `${weight} ${size}px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(String(text), x, y);
+}
+function scBox(ctx, x, y, w, h, label, value, color = '#f2f4f8') {
+  ctx.fillStyle = 'rgba(255,255,255,.045)';
+  scRound(ctx, x, y, w, h, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1; ctx.stroke();
+  scText(ctx, label, x + 18, y + 30, 15, '#8b94a8', '500');
+  scText(ctx, value, x + 18, y + 68, 25, color, '700');
+}
+
+function drawShareCard(kind) {
+  const canvas = $('#shareCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const UP = '#ff5b5b', DOWN = '#16a34a', MUTED = '#8b94a8', INK = '#f2f4f8';
+
+  // 背景：深色渐变 + 两团柔光
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#1b2030'); bg.addColorStop(1, '#0e1220');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const glow = ctx.createRadialGradient(760, 90, 0, 760, 90, 420);
+  glow.addColorStop(0, 'rgba(91,141,239,.22)'); glow.addColorStop(1, 'rgba(91,141,239,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, 500);
+  const glow2 = ctx.createRadialGradient(60, 1120, 0, 60, 1120, 400);
+  glow2.addColorStop(0, 'rgba(124,108,240,.16)'); glow2.addColorStop(1, 'rgba(124,108,240,0)');
+  ctx.fillStyle = glow2; ctx.fillRect(0, 700, W, 500);
+
+  // 品牌头
+  const mark = ctx.createLinearGradient(64, 60, 108, 104);
+  mark.addColorStop(0, '#5b8def'); mark.addColorStop(1, '#7c6cf0');
+  ctx.fillStyle = mark; scRound(ctx, 64, 60, 44, 44, 12); ctx.fill();
+  scText(ctx, 'S', 86, 91, 24, '#fff', '800', 'center');
+  scText(ctx, 'Stockbar Studio', 122, 84, 24, INK, '700');
+  scText(ctx, '行情分享卡片', 122, 108, 14, MUTED, '500');
+  scText(ctx, shareStamp(), W - 64, 90, 15, MUTED, '500', 'right');
+  const line = ctx.createLinearGradient(64, 150, W - 64, 150);
+  line.addColorStop(0, '#5b8def'); line.addColorStop(.6, '#7c6cf0'); line.addColorStop(1, 'rgba(124,108,240,0)');
+  ctx.strokeStyle = line; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(64, 150); ctx.lineTo(W - 64, 150); ctx.stroke();
+
+  let title = '', hero = '', heroColor = INK, heroSize = 62;
+  let boxes = [], section = '', rows = [];
+
+  if (kind === 'portfolio') {
+    title = '持仓快照';
+    hero = hideAmount(rawText('#summaryTotal'));
+    const day = hideAmount(rawText('#dayPnl')), flt = hideAmount(rawText('#floatPnl'));
+    const rateRaw = rawText('#detailRate');
+    boxes = [['今日盈亏', day, day.includes('-') ? DOWN : UP], ['浮动盈亏', flt, flt.includes('-') ? DOWN : UP], ['持仓市值', hideAmount(rawText('#marketValue'))], ['收益率', rateRaw, rateRaw.includes('-') ? DOWN : UP]];
+    section = '主要持仓';
+    rows = state.stocks.filter(s => s.cost && s.shares)
+      .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
+      .slice(0, 5).map(s => [s.name, fmtChange(s.change), pnlClass(s.change) === 'up' ? UP : DOWN]);
+  } else if (kind === 'stock') {
+    const s = state.chartStock;
+    if (!s) return;
+    title = `${s.name}（${s.symbol}）`;
+    hero = `${hideAmount(fmtPrice(s.price))}  ${fmtChange(s.change)}`;
+    heroColor = pnlClass(s.change) === 'up' ? UP : DOWN; heroSize = 52;
+    boxes = [
+      ['市场', MARKET_LABEL[s.market] || s.market, INK],
+      ['涨跌幅', fmtChange(s.change), heroColor],
+      ['持仓', s.cost && s.shares ? hideAmount(String(s.shares)) + ' 股' : '未持仓', INK],
+      ['成本', s.cost ? hideAmount(fmtPrice(s.cost)) : '—', INK],
+    ];
+    section = '持仓明细';
+    rows = [
+      ['现价', hideAmount(fmtPrice(s.price)), INK],
+      ['涨跌幅', fmtChange(s.change), heroColor],
+      ['浮动盈亏', s.cost && s.shares ? hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true)) : '—', INK],
+      ['数据时间', shareStamp(), INK],
+    ];
+  } else {
+    if (!etfBoard) return;
+    const b = etfBoard, verdict = buildEtfVerdict(b);
+    title = `国家队动向 · ${b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘'} · ${b.date}`;
+    hero = verdict.title; heroColor = verdict.klass === 'hot' ? '#ff8a65' : verdict.klass === 'mid' ? '#e8a33c' : INK; heroSize = 42;
+    const ratioTxt = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
+    boxes = [
+      ['核心池成交额', hideAmount(fmtYi(b.amount) + ' 亿'), INK],
+      ['较 20 日均额', ratioTxt, '#8ab4ff'],
+      ['主动净买入', hideAmount(fmtSgnYi(b.net) + ' 亿'), b.net > 0 ? UP : b.net < 0 ? DOWN : INK],
+      ['加权涨跌', fmtSgnPct(b.weighted_change), (b.weighted_change || 0) >= 0 ? UP : DOWN],
+    ];
+    section = '核心池放量前列';
+    rows = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 5)
+      .map(r => [r.name, r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×', (r.ratio || 0) >= 1.35 ? UP : INK]);
+  }
+
+  scText(ctx, title, 64, 220, 30, INK, '700');
+  scText(ctx, hero, 64, 310, heroSize, heroColor, '800');
+  // 指标 2×2
+  const bw = 376, bh = 104, gap = 20;
+  boxes.forEach((b, i) => scBox(ctx, 64 + (i % 2) * (bw + gap), 370 + Math.floor(i / 2) * (bh + gap), bw, bh, b[0], b[1], b[2]));
+
+  scText(ctx, section, 64, 665, 20, MUTED, '600');
+  ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(64, 682); ctx.lineTo(W - 64, 682); ctx.stroke();
+  rows.forEach((r, i) => {
+    const y = 742 + i * 76;
+    scText(ctx, r[0], 64, y, 22, INK, '600');
+    scText(ctx, r[1], W - 64, y, 24, r[2], '700', 'right');
+    if (i < rows.length - 1) {
+      ctx.strokeStyle = 'rgba(255,255,255,.05)';
+      ctx.beginPath(); ctx.moveTo(64, y + 22); ctx.lineTo(W - 64, y + 22); ctx.stroke();
+    }
+  });
+
+  // 页脚免责声明
+  ctx.strokeStyle = 'rgba(255,255,255,.08)';
+  ctx.beginPath(); ctx.moveTo(64, 1104); ctx.lineTo(W - 64, 1104); ctx.stroke();
+  const note = kind === 'etf'
+    ? '※ 量价推测，不构成对任何机构当日交易的确认'
+    : '— 数据来自 Stockbar Studio，仅供参考，不构成投资建议';
+  scText(ctx, note, 64, 1142, 16, MUTED, '500');
+  scText(ctx, 'Stockbar Studio', W - 64, 1142, 16, '#8ab4ff', '600', 'right');
+}
+
+function openShareCard(kind) {
+  if (kind === 'etf' && !etfBoard) { toast('ETF 看板还没加载好，稍等一下喵'); return; }
+  if (kind === 'stock' && !state.chartStock) { return; }
+  if (kind === 'stock') closeModal('chartModal');
+  shareKind = kind;
+  $('#shareModalTitle').textContent = kind === 'etf' ? '分享 · 国家队动向' : kind === 'stock' ? '分享 · 个股' : '分享 · 持仓快照';
+  drawShareCard(kind);
+  openModal('shareModal');
+}
+
+$('#shareBtn')?.addEventListener('click', () => openShareCard(state.filter === 'etf' ? 'etf' : 'portfolio'));
+$('#sharePortfolioBtn')?.addEventListener('click', () => openShareCard('portfolio'));
+$('#shareEtfBtn')?.addEventListener('click', () => openShareCard('etf'));
+$('#shareStockBtn')?.addEventListener('click', () => openShareCard('stock'));
+$('#shareCopyTextBtn')?.addEventListener('click', () => {
+  if (shareKind === 'etf') shareEtf();
+  else if (shareKind === 'stock') shareStock(state.chartStock);
+  else sharePortfolio();
+});
+$('#shareDownloadBtn')?.addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.download = `Stockbar-${shareKind}-${new Date().toISOString().slice(0, 10)}.png`;
+  a.href = $('#shareCanvas').toDataURL('image/png');
+  a.click();
+  toast('卡片图片已保存');
+});
+$('#shareCopyImageBtn')?.addEventListener('click', async () => {
+  try {
+    const blob = await new Promise(resolve => $('#shareCanvas').toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('生成图片失败');
+    if (!navigator.clipboard || !window.ClipboardItem) throw new Error('当前环境不支持复制图片');
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    toast('卡片图片已复制，去粘贴分享吧～');
+  } catch (e) {
+    toast('复制图片不可用，请点「保存图片」');
+  }
+});
 applyPrivacy();
 
 // ---------- 自动刷新定时器 ----------
@@ -1245,6 +1414,14 @@ async function init() {
   applyViewMode(state.viewMode); // 还原模式并同步窗口尺寸（保证模式与窗口一致）
   setupAutoRefresh(autoRefreshSec);
   setupTrayListeners();
+  // 深链预览：?share=portfolio|stock|etf 自动弹出对应分享卡片
+  const shareParam = new URLSearchParams(location.search).get('share');
+  if (['portfolio', 'stock', 'etf'].includes(shareParam)) {
+    if (shareParam === 'stock') state.chartStock = state.stocks[0];
+    const show = () => setTimeout(() => openShareCard(shareParam), 500);
+    if (shareParam === 'etf') refreshEtf({ silent: true }).then(show, show);
+    else show();
+  }
   // 时钟每秒更新改为 30 秒（够用且省资源）
   setInterval(refreshTime, 30000);
   window.addEventListener('resize', () => {
