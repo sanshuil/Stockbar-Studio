@@ -8,8 +8,9 @@
 
 // 是否运行在 Tauri 环境
 const isTauri = typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
-// 标记环境：桌面版隐藏模拟菜单栏（真 app 有系统菜单栏），Web 预览保留
-if (isTauri) document.documentElement.setAttribute('data-env', 'desktop');
+// 标记环境：桌面版隐藏模拟菜单栏（真 app 有系统菜单栏）；
+// Web 预览（官网 demo）同样不显示假 Finder 菜单栏，直接展示 App 浮窗。
+document.documentElement.setAttribute('data-env', isTauri ? 'desktop' : 'web');
 
 // ---------- Tauri IPC 适配层 ----------
 // 用 Tauri 2 内置的 __TAURI_INTERNALS__.invoke，无需 npm 包（web 是纯静态页面）。

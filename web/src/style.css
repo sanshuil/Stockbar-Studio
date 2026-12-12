@@ -280,13 +280,13 @@ html[data-theme="light"] .ico-sun { display: block; }
 
 /* ---------- 底部工具栏 ---------- */
 .toolbar {
-  display: grid; grid-template-columns: repeat(5, 1fr);
-  gap: 4px; margin-top: 12px; padding-top: 12px;
+  display: grid; grid-template-columns: repeat(6, 1fr);
+  gap: 2px; margin-top: 12px; padding-top: 12px;
   border-top: 1px solid var(--divider);
 }
 .tool-btn {
   display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 7px 4px; border: none; border-radius: var(--radius-sm);
+  padding: 7px 2px; border: none; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-2); cursor: pointer;
   font-size: 11px; font-family: var(--font-sans);
   transition: all .18s var(--ease);
@@ -684,3 +684,10 @@ body[data-view="compact"] .etf-metrics { grid-template-columns: repeat(2, minmax
 body[data-view="compact"] .ev-title { font-size: 17px; }
 body[data-view="compact"] .ev-stamp { min-width: 84px; padding: 7px 9px; }
 body[data-view="compact"] .etf-list { max-height: 300px; }
+
+/* Web 预览（官网 demo）：不显示模拟 Finder 菜单栏，直接展示 App 界面 */
+html[data-env="web"] .menubar { display: none !important; }
+html[data-env="web"] body { padding: 40px 20px; }
+/* 真 App 切详细模式时会放大窗口；Web 预览没有窗口可放大，直接加宽面板 */
+html[data-env="web"] body[data-view="detail"] .panel { width: 981px; max-width: 100%; }
+@media (max-width: 560px) { html[data-env="web"] body { padding: 24px 12px; } }
