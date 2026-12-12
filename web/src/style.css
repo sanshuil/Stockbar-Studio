@@ -685,9 +685,30 @@ body[data-view="compact"] .ev-title { font-size: 17px; }
 body[data-view="compact"] .ev-stamp { min-width: 84px; padding: 7px 9px; }
 body[data-view="compact"] .etf-list { max-height: 300px; }
 
-/* Web 预览（官网 demo）：不显示模拟 Finder 菜单栏，直接展示 App 界面 */
-html[data-env="web"] .menubar { display: none !important; }
-html[data-env="web"] body { padding: 40px 20px; }
-/* 真 App 切详细模式时会放大窗口；Web 预览没有窗口可放大，直接加宽面板 */
-html[data-env="web"] body[data-view="detail"] .panel { width: 981px; max-width: 100%; }
-@media (max-width: 560px) { html[data-env="web"] body { padding: 24px 12px; } }
+/* Web 预览（官网 demo）：不显示模拟菜单栏与壁纸，App 界面直接铺满，无浮窗卡片 */
+html[data-env="web"] .menubar,
+html[data-env="web"] .desktop-bg { display: none !important; }
+html[data-env="web"] body {
+  padding: 0; min-height: 100vh; overflow: hidden;
+  background: var(--panel-solid);
+}
+html[data-env="web"] .panel {
+  width: 100vw; height: 100vh; max-width: none; max-height: none;
+  border-radius: 0; border: none; box-shadow: none;
+  background: var(--panel-solid);
+  display: flex; flex-direction: column;
+  padding: 16px 16px 14px;
+  animation: none;
+}
+html[data-env="web"] .panel-header,
+html[data-env="web"] .summary-card,
+html[data-env="web"] .market-tabs,
+html[data-env="web"] .toolbar { flex-shrink: 0; }
+html[data-env="web"] .stock-list { flex: 1; max-height: none; }
+/* 真 App 切详细模式时会放大窗口；Web 预览里详细模式直接铺满 */
+html[data-env="web"] body[data-view="detail"] .panel { width: 100vw; height: 100vh; max-width: none; }
+/* 简洁模式保持 App 紧凑窗宽度（452px）居中，但不再有浮窗外观 */
+html[data-env="web"] body[data-view="compact"] .panel {
+  width: min(100vw, var(--panel-w)); margin: 0 auto;
+}
+@media (max-width: 560px) { html[data-env="web"] body { padding: 0; } }
