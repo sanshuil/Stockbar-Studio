@@ -202,14 +202,14 @@
         <button class="mini-share" id="shareStockBtn" title="分享这只股票">分享个股 ↗</button>
         <button class="close-btn" data-close="chartModal" aria-label="关闭">&times;</button>
       </div>
-      <div class="chart-session"><span class="chart-date" id="chartDate">2026-12-11</span><span id="chartSession">盘中 · 04:00 – 20:00 ET</span></div>
+      <div class="chart-session"><span class="chart-date" id="chartDate">2026-12-11</span><span id="chartSession" data-amount>盘中 · 04:00 – 20:00 ET</span></div>
       <div class="chart-wrap">
         <canvas id="chartCanvas"></canvas>
         <div class="chart-crosshair-v" id="crossV"></div>
         <div class="chart-crosshair-h" id="crossH"></div>
         <div class="chart-tooltip" id="chartTooltip"></div>
       </div>
-      <div class="chart-stats" id="chartStats" data-amount-mask></div>
+      <div class="chart-stats" id="chartStats" data-amount></div>
     </div>
   </div>
 
@@ -313,7 +313,7 @@
         <div class="field-wrap"><span class="field-prefix">¥</span><input type="number" id="costInput" step="0.01" min="0" placeholder="例如 195.50"></div>
         <label class="field-label" for="sharesInput">持仓股数</label>
         <div class="field-wrap"><input type="number" id="sharesInput" step="1" min="0" placeholder="例如 100"><span class="field-suffix">股</span></div>
-        <div class="position-preview" id="positionPreview" data-amount-mask>填写后将实时显示浮动盈亏</div>
+        <div class="position-preview" id="positionPreview" data-amount>填写后将实时显示浮动盈亏</div>
       </div>
       <div class="modal-foot position-foot">
         <button class="ghost-btn" id="clearPositionBtn">清除持仓</button>

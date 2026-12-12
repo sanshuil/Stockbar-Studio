@@ -381,6 +381,7 @@ async function openChart(s) {
     : (s.market === 'cn' ? '交易时段 · 09:30 – 15:00' : '交易时段 · 09:30 – 16:00');
 
   openModal('chartModal');
+  applyPrivacy();
 
   // 优先拉取后端真实分时数据，失败或 Web 预览则回退到模拟数据
   let pts = null;
