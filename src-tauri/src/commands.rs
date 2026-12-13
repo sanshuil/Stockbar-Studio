@@ -8,6 +8,7 @@ use crate::services::search;
 use crate::state::AppState;
 use tauri::{Size, Window};
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use tauri::State;
 
 #[tauri::command]
@@ -121,7 +122,7 @@ pub async fn fetch_quotes(stocks: Vec<Stock>) -> Result<Vec<Quote>, String> {
 /// 拉取 USD/CNY 与 HKD/CNY 实时汇率，供前端做多币种盈亏换算。
 #[tauri::command]
 pub async fn fetch_rates() -> Result<ExchangeRates, String> {
-    exchange::fetch_rates().await
+    fetch_rates_cached().await
 }
 
 /// 宽基 ETF 看板：核心池成交额、同时点放量倍数、主动净买入，用于推测「国家队」动向。
@@ -144,24 +145,65 @@ pub async fn search_stocks(keyword: String) -> Result<Vec<SearchResult>, String>
     search::search(&keyword).await
 }
 
-/// 根据行情与持仓计算日盈亏、浮动盈亏、市值；未持仓的股票不计入。
-#[tauri::command]
-pub fn get_summary(quotes: Vec<Quote>, stocks: Vec<Stock>) -> PortfolioSummary {
+/// 最近一次成功拉取的汇率（前端 init 会调用 fetch_rates 刷新，兜底默认值与前端一致）。
+static LAST_RATES: OnceLock<Mutex<ExchangeRates>> = OnceLock::new();
+fn last_rates() -> &'static Mutex<ExchangeRates> {
+    LAST_RATES.get_or_init(|| {
+        Mutex::new(ExchangeRates {
+            usd_cny: 6.68,
+            hkd_cny: 0.853,
+            updated_at: String::new(),
+        })
+    })
+}
+
+/// 把某市场本币金额换算成人民币（口径与前端 toCNY 一致）。
+fn to_cny(value: f64, market: Market, rates: &ExchangeRates) -> f64 {
+    match market {
+        Market::CN => value,
+        Market::HK => value * rates.hkd_cny,
+        Market::US => value * rates.usd_cny,
+    }
+}
+
+/// 根据行情与持仓计算日盈亏、浮动盈亏、市值；统一换算成人民币，未持仓不计入。
+pub fn summarize(quotes: &[Quote], stocks: &[Stock], rates: &ExchangeRates) -> PortfolioSummary {
     let mut summary = PortfolioSummary::default();
-    for stock in &stocks {
+    for stock in stocks {
         if stock.cost <= 0.0 || stock.shares <= 0.0 {
             continue;
         }
         let Some(quote) = quotes.iter().find(|item| item.symbol == stock.symbol) else {
             continue;
         };
-        summary.day_pnl += quote.price * quote.change_percent / 100.0 * stock.shares;
-        summary.float_pnl += (quote.price - stock.cost) * stock.shares;
-        summary.market_value += quote.price * stock.shares;
+        // 日盈亏必须保留涨跌符号：昨收 = 现价 /(1+涨跌幅)，当日变动 = 现价 - 昨收
+        let day = quote.price * quote.change_percent / (100.0 + quote.change_percent) * stock.shares;
+        summary.day_pnl += to_cny(day, stock.market, rates);
+        summary.float_pnl += to_cny((quote.price - stock.cost) * stock.shares, stock.market, rates);
+        summary.market_value += to_cny(quote.price * stock.shares, stock.market, rates);
     }
     // 暂无现金账本，总资产按持仓市值计算。
     summary.total = summary.market_value;
     summary
+}
+
+#[tauri::command]
+pub fn get_summary(quotes: Vec<Quote>, stocks: Vec<Stock>) -> PortfolioSummary {
+    let rates = last_rates().lock().map(|r| r.clone()).unwrap_or(ExchangeRates {
+        usd_cny: 6.68,
+        hkd_cny: 0.853,
+        updated_at: String::new(),
+    });
+    summarize(&quotes, &stocks, &rates)
+}
+
+/// 拉取汇率并缓存，供 /api/portfolio、MCP 与托盘汇总使用同一口径。
+pub async fn fetch_rates_cached() -> Result<ExchangeRates, String> {
+    let rates = exchange::fetch_rates().await?;
+    if let Ok(mut guard) = last_rates().lock() {
+        *guard = rates.clone();
+    }
+    Ok(rates)
 }
 
 #[tauri::command]

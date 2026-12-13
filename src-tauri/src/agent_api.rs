@@ -223,7 +223,11 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
             let stocks = state.list_stocks();
             match commands::fetch_quotes(stocks.clone()).await {
                 Ok(quotes) => {
-                    let summary = commands::get_summary(quotes, stocks);
+                    // 先刷新汇率再汇总，保证 API 单独调用时也是人民币口径
+                    let rates = commands::fetch_rates_cached().await.unwrap_or(crate::models::ExchangeRates {
+                        usd_cny: 6.68, hkd_cny: 0.853, updated_at: String::new(),
+                    });
+                    let summary = commands::summarize(&quotes, &stocks, &rates);
                     (200, json!(summary))
                 }
                 Err(e) => (502, json!({"error": e})),
@@ -233,7 +237,7 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
             Ok(board) => (200, json!(board)),
             Err(e) => (502, json!({"error": e})),
         },
-        "/api/rates" => match crate::services::exchange::fetch_rates().await {
+        "/api/rates" => match crate::commands::fetch_rates_cached().await {
             Ok(rates) => (200, json!(rates)),
             Err(e) => (502, json!({"error": e})),
         },
@@ -432,7 +436,12 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
             .await
             .map(|q| json!({ "count": q.len(), "quotes": q })),
         "get_portfolio" => match commands::fetch_quotes(stocks.clone()).await {
-            Ok(q) => Ok(json!(commands::get_summary(q, stocks))),
+            Ok(q) => {
+                let rates = commands::fetch_rates_cached().await.unwrap_or(crate::models::ExchangeRates {
+                    usd_cny: 6.68, hkd_cny: 0.853, updated_at: String::new(),
+                });
+                Ok(json!(commands::summarize(&q, &stocks, &rates)))
+            }
             Err(e) => Err(e),
         },
         "get_stocks" => Ok(json!({ "count": stocks.len(), "stocks": stocks })),
