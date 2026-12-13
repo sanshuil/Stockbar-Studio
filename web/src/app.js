@@ -89,8 +89,10 @@ const api = {
 };
 
 // 用后端行情合并到前端股票列表（保留持仓信息）
+const quotesCache = [];
 function mergeQuotes(quotes) {
   if (!quotes || !quotes.length) return false;
+  quotesCache.splice(0, quotesCache.length, ...quotes);
   const map = new Map(quotes.map(q => [q.symbol, q]));
   let changed = false;
   state.stocks.forEach(s => {
@@ -238,8 +240,9 @@ function renderList() {
           <div class="stock-change ${pnlClass(s.change)}">${fmtChange(s.change)}</div>
           <div class="stock-pnl ${s.cost && s.shares ? pnlClass(floatPnl) : ''}" data-amount>${pnlText}</div>
           <div class="stock-session">${s.session ? sessionBadge(s.session) : sparkSVG(s.symbol.length + i, up)}</div>
-          <button class="edit-pos-btn" data-edit="${s.symbol}" title="编辑持仓" aria-label="编辑持仓">
-            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 20h4l10-10-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <button class="edit-pos-btn" data-edit="${s.symbol}" title="编辑持仓（成本价 / 股数）" aria-label="编辑持仓">
+            <svg viewBox="0 0 24 24" width="13" height="13"><path d="M4 20h4l10-10-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="edit-pos-label">持仓</span>
           </button>
         </div>`;
     });
@@ -1202,29 +1205,71 @@ async function renderSearch(kw) {
       <div><div class="si-name">${s.name}</div><div class="si-code">${s.symbol} · ${MARKET_LABEL[s.market]}</div></div>
       <span class="si-add">+ 添加</span>
     </div>`).join('');
-  $$('.search-item').forEach(item => item.addEventListener('click', async () => {
+  $$('.search-item').forEach(item => item.addEventListener('click', () => {
     const sym = item.dataset.symbol;
-    if (!state.stocks.find(s => s.symbol === sym)) {
-      const added = { symbol: sym, name: item.dataset.name, market: item.dataset.market, price: 100, change: 0, cost: 0, shares: 0, session: '' };
-      state.stocks.push(added);
-      await api.addStock(added); // 持久化到后端（Web 预览下为空操作）
-      renderList(); renderSummary();
-      toast(`已添加 ${item.dataset.name}`);
-    } else toast('该股票已在列表中');
-    closeModal('addModal');
-    $('#searchInput').value = '';
-    renderSearch('');
+    if (state.stocks.find(s => s.symbol === sym)) { toast('该股票已在列表中'); return; }
+    pendingAdd = { symbol: sym, name: item.dataset.name, market: item.dataset.market };
+    $('#addSelectedName').textContent = `${item.dataset.name} · ${sym}`;
+    const box = $('#addSelected');
+    if (box) box.removeAttribute('hidden');
+    // 已能拿到实时价的标的，预填成本方便直接录持仓
+    const q = quotesCache.find(x => x.symbol === sym);
+    $('#addCostInput').placeholder = q && q.price ? `现价 ${fmtPrice(q.price)}` : '例如 195.50';
+    $$('.search-item').forEach(el => el.classList.toggle('selected', el === item));
+    $('#addCostInput').focus();
   }));
 }
-$('#searchInput')?.addEventListener('input', e => renderSearch(e.target.value));
+$('#searchInput')?.addEventListener('input', e => { resetPendingAdd(); renderSearch(e.target.value); });
 // 打开「添加股票」弹层（工具栏 ＋ 按钮 / 托盘菜单 / ⌘N 快捷键 共用）
+// 确认添加：带成本/股数落库，随后立刻刷新行情与汇总
+async function confirmAdd() {
+  if (!pendingAdd) return;
+  const costRaw = $('#addCostInput').value.trim();
+  const sharesRaw = $('#addSharesInput').value.trim();
+  const cost = costRaw === '' ? 0 : parseFloat(costRaw);
+  const shares = sharesRaw === '' ? 0 : parseFloat(sharesRaw);
+  if (!isFinite(cost) || cost < 0) { toast('成本价无效'); return; }
+  if (!isFinite(shares) || shares < 0) { toast('股数无效'); return; }
+  if (state.stocks.find(x => x.symbol === pendingAdd.symbol)) { toast('该股票已在列表中'); return; }
+  const q = quotesCache.find(x => x.symbol === pendingAdd.symbol);
+  const added = {
+    symbol: pendingAdd.symbol, name: pendingAdd.name, market: pendingAdd.market,
+    price: q?.price || 100, change: q?.change_percent || 0,
+    cost, shares, session: '',
+  };
+  state.stocks.push(added);
+  try { await api.addStock(added, cost, shares); } catch (e) { /* Web 预览忽略 */ }
+  closeModal('addModal');
+  $('#searchInput').value = '';
+  resetPendingAdd();
+  renderList(); renderSummary();
+  toast(`已添加 ${added.name}，正在刷新行情…`);
+  await refreshQuotes({ silent: true, spinBtn: true });
+}
+
+let pendingAdd = null;
+function resetPendingAdd() {
+  pendingAdd = null;
+  const box = $('#addSelected');
+  if (box) box.setAttribute('hidden', '');
+  const cost = $('#addCostInput'), shares = $('#addSharesInput');
+  if (cost) { cost.value = ''; cost.placeholder = '现价自动填入'; }
+  if (shares) shares.value = '';
+}
 function openAddModal() {
   openModal('addModal');
   $('#searchInput').value = '';
+  resetPendingAdd();
   renderSearch('');
   $('#searchInput').focus();
 }
 $('#addStockBtn')?.addEventListener('click', openAddModal);
+$('#confirmAddBtn')?.addEventListener('click', confirmAdd);
+$('#addSelectedClear')?.addEventListener('click', () => { resetPendingAdd(); renderSearch($('#searchInput').value); });
+['addCostInput', 'addSharesInput'].forEach(id => $(`#${id}`)?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); confirmAdd(); }
+}));
+
 // ---------- 全局快捷键 ----------
 document.addEventListener('keydown', e => {
   const mod = e.metaKey || e.ctrlKey;
@@ -1313,6 +1358,26 @@ function updatePositionPreview() {
   box.classList.add('has-value');
   applyPrivacy();
 }
+
+$$('.position-quick-btns button').forEach(btn => btn.addEventListener('click', () => {
+  const delta = parseFloat(btn.dataset.adjust);
+  const s = state.stocks.find(x => x.symbol === editingSymbol);
+  if (!s || !isFinite(delta)) return;
+  let cost = parseFloat($('#costInput').value) || 0;
+  let shares = parseFloat($('#sharesInput').value) || 0;
+  if (delta > 0) {
+    // 加仓：按现价成交，成本取加权平均（券商通用口径）
+    const fill = s.price || cost;
+    cost = (cost * shares + fill * delta) / (shares + delta);
+    shares += delta;
+  } else {
+    // 减仓：成本价不变，股数减少，不为负
+    shares = Math.max(0, shares + delta);
+  }
+  $('#costInput').value = cost ? cost.toFixed(3) : '';
+  $('#sharesInput').value = shares || '';
+  updatePositionPreview();
+}));
 
 $('#costInput')?.addEventListener('input', updatePositionPreview);
 $('#sharesInput')?.addEventListener('input', updatePositionPreview);

@@ -295,6 +295,20 @@
       <div class="search-results" id="searchResults">
         <div class="search-hint">输入关键词搜索 A股 / 港股 / 美股</div>
       </div>
+      <!-- 选中标的后展开：可在添加时直接填持仓，留空则仅加自选 -->
+      <div class="add-selected" id="addSelected" hidden>
+        <div class="add-selected-head">
+          <b id="addSelectedName">—</b>
+          <button class="add-selected-clear" id="addSelectedClear" type="button" aria-label="取消选择">&times;</button>
+        </div>
+        <div class="add-fields">
+          <label class="field-label" for="addCostInput">成本价（可留空）</label>
+          <div class="field-wrap"><input type="number" id="addCostInput" step="0.001" min="0" placeholder="现价自动填入"></div>
+          <label class="field-label" for="addSharesInput">持仓股数（可留空）</label>
+          <div class="field-wrap"><input type="number" id="addSharesInput" step="100" min="0" placeholder="留空 = 仅自选"></div>
+        </div>
+        <button class="primary-btn" id="confirmAddBtn" type="button">确认添加</button>
+      </div>
     </div>
   </div>
 
@@ -313,6 +327,15 @@
         <div class="field-wrap"><span class="field-prefix">¥</span><input type="number" id="costInput" step="0.01" min="0" placeholder="例如 195.50"></div>
         <label class="field-label" for="sharesInput">持仓股数</label>
         <div class="field-wrap"><input type="number" id="sharesInput" step="1" min="0" placeholder="例如 100"><span class="field-suffix">股</span></div>
+        <div class="position-quick">
+          <span>快捷调整</span>
+          <div class="position-quick-btns">
+            <button type="button" data-adjust="-500">−500</button>
+            <button type="button" data-adjust="-100">−100</button>
+            <button type="button" data-adjust="100">+100</button>
+            <button type="button" data-adjust="500">+500</button>
+          </div>
+        </div>
         <div class="position-preview" id="positionPreview" data-amount>填写后将实时显示浮动盈亏</div>
       </div>
       <div class="modal-foot position-foot">

@@ -837,3 +837,68 @@ html[data-env="desktop"] body .etf-list {
 
 /* Web 预览改用块级流，避免 flex 居中在矮视口把顶部挤出可滚范围 */
 html[data-env="web"] body { display: block; }
+
+/* ---------- 持仓交互优化：常显编辑按钮 / 添加时填持仓 / 快捷加减仓 ---------- */
+/* 编辑持仓：常显胶囊按钮（替代原来悬停才出现的铅笔） */
+.edit-pos-btn {
+  opacity: 1; top: auto; bottom: 6px; right: 8px; transform: none;
+  width: auto; min-width: 24px; height: 22px; border-radius: 7px;
+  padding: 0 7px; gap: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--chip-bg); border: 1px solid var(--card-border);
+  color: var(--text-2); font-family: var(--font-sans); font-size: 10px; font-weight: 650;
+}
+.edit-pos-btn .edit-pos-label { white-space: nowrap; }
+.edit-pos-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--card-hover); }
+body[data-view="compact"] .edit-pos-btn { min-width: 22px; padding: 0 5px; }
+body[data-view="compact"] .edit-pos-btn .edit-pos-label { display: none; }
+
+/* 添加弹层：选中标的后的持仓填写区 */
+.add-selected {
+  border-top: 1px solid var(--divider);
+  padding: 12px 22px 18px;
+  background: var(--card-bg);
+}
+.add-selected-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.add-selected-head b { font-size: 13px; color: var(--text); }
+.add-selected-clear {
+  border: none; background: transparent; color: var(--text-3);
+  font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px;
+}
+.add-selected-clear:hover { color: var(--text); }
+.add-fields .field-label { margin-top: 9px; }
+.add-selected .primary-btn { margin-top: 14px; }
+
+/* 持仓编辑：快捷加减仓 */
+.position-quick {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 12px; font-size: 10.5px; color: var(--text-3);
+}
+.position-quick-btns { display: flex; gap: 4px; }
+.position-quick-btns button {
+  border: 1px solid var(--card-border); border-radius: 7px;
+  background: var(--chip-bg); color: var(--text-2);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 650;
+  padding: 5px 7px; cursor: pointer; transition: all .18s var(--ease);
+}
+.position-quick-btns button:hover { color: var(--accent); border-color: var(--accent); }
+.search-item.selected { background: var(--card-hover); box-shadow: inset 2px 0 var(--accent); }
+.search-item.selected .si-add { color: var(--text-3); }
+
+/* 编辑持仓按钮避让：详细模式给迷你图留出右侧空间；简洁模式给价格留白并垂直居中 */
+body[data-view="detail"] .stock-session { padding-right: 48px; }
+body[data-view="compact"] .stock-price { padding-right: 34px; }
+body[data-view="compact"] .edit-pos-btn {
+  top: 50%; bottom: auto; transform: translateY(-50%); right: 6px;
+}
+
+/* 再微调：编辑按钮放右上角，价格行留白，避免遮挡走势图 */
+.edit-pos-btn { top: 7px; bottom: auto; }
+body[data-view="detail"] .stock-price { padding-right: 48px; }
+body[data-view="detail"] .stock-session { padding-right: 0; }
+body[data-view="compact"] .edit-pos-btn { top: 50%; bottom: auto; transform: translateY(-50%); }
+
+/* 简洁模式：编辑按钮置顶，价格与涨跌幅统一留白 */
+body[data-view="compact"] .edit-pos-btn { top: 4px; transform: none; right: 6px; }
+body[data-view="compact"] .stock-price,
+body[data-view="compact"] .stock-change { padding-right: 34px; }
