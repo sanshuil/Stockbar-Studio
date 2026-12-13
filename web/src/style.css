@@ -902,3 +902,82 @@ body[data-view="compact"] .edit-pos-btn { top: 50%; bottom: auto; transform: tra
 body[data-view="compact"] .edit-pos-btn { top: 4px; transform: none; right: 6px; }
 body[data-view="compact"] .stock-price,
 body[data-view="compact"] .stock-change { padding-right: 34px; }
+
+/* ---------- 按钮视觉精修（v2）：行内动作改为文字链接式，快捷调整改为分段控件 ---------- */
+/* 行内「持仓 / 录入持仓」：无边框文字动作，强调色 + 尾部箭头，hover 下划线 */
+.edit-pos-btn {
+  position: absolute; right: 8px; bottom: 5px; top: auto; transform: none;
+  width: auto; height: 18px; min-width: 0; padding: 0 2px; gap: 0;
+  display: inline-flex; align-items: center;
+  border: none; border-radius: 6px; background: transparent;
+  color: var(--accent);
+  font-family: var(--font-sans); font-size: 10px; font-weight: 650; letter-spacing: .2px;
+  opacity: 1;
+}
+.edit-pos-btn::after {
+  content: '›'; margin-left: 2px; font-size: 12px; line-height: 1;
+  opacity: .8; transition: transform .18s var(--ease);
+}
+.edit-pos-btn:hover { background: transparent; color: #8ab4ff; text-decoration: underline; text-underline-offset: 2px; }
+.edit-pos-btn:hover::after { transform: translateX(1px); }
+body[data-view="detail"] .stock-session { padding-right: 52px; }
+
+/* 简洁模式：动作放右上，价格/涨跌幅留白 */
+body[data-view="compact"] .edit-pos-btn { top: 4px; bottom: auto; font-size: 10px; }
+body[data-view="compact"] .stock-price,
+body[data-view="compact"] .stock-change { padding-right: 40px; }
+
+/* 快捷调整：单组分段控件，加仓强调色，减仓中性色 */
+.position-quick { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+.position-quick-label {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  font-size: 10.5px; color: var(--text-3);
+}
+.position-quick-label i { font-style: normal; font-size: 9px; opacity: .8; }
+.position-quick-btns {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+  border: 1px solid var(--card-border); border-radius: 9px; overflow: hidden;
+  background: var(--chip-bg);
+}
+.position-quick-btns button {
+  border: none; border-right: 1px solid var(--card-border); border-radius: 0;
+  background: transparent; height: 30px; padding: 0;
+  font-family: var(--font-mono); font-size: 11.5px; font-weight: 650;
+  color: var(--text-2); cursor: pointer; transition: background .18s var(--ease), color .18s var(--ease);
+}
+.position-quick-btns button:last-child { border-right: none; }
+.position-quick-btns button:hover { background: var(--card-hover); color: var(--text); }
+.position-quick-btns button[data-adjust^="+"] { color: var(--accent); }
+.position-quick-btns button[data-adjust^="+"]:hover { color: #8ab4ff; }
+
+/* 添加弹层选中区：更清晰的层级与确认按钮 */
+.add-selected { background: linear-gradient(180deg, rgba(91,141,239,.07), transparent 70%); }
+.add-selected-head b { font-size: 13px; letter-spacing: -.2px; }
+.add-selected .primary-btn { height: 38px; border-radius: 10px; }
+.add-fields .field-wrap { background: var(--panel-solid); }
+
+/* 按钮精修 v3：弹层实底更清晰；分段控件加强分隔与呼吸感；简洁模式短标签 */
+.position-modal { background: var(--panel-solid); }
+.position-quick { margin-top: 16px; }
+.position-quick-label { font-size: 10px; }
+.position-quick-label i { max-width: 56%; text-align: right; line-height: 1.35; }
+.position-quick-btns {
+  background: rgba(0, 0, 0, .16);
+  border-color: var(--track);
+}
+.position-quick-btns button {
+  height: 32px; font-size: 12px; letter-spacing: .2px;
+  border-right: 1px solid var(--track);
+}
+.position-quick-btns button:hover { background: var(--card-hover); }
+body[data-view="compact"] .stock-price,
+body[data-view="compact"] .stock-change { padding-right: 44px; }
+
+/* 快捷调整容器对齐修正：撑满宽度、左对齐标签 */
+.position-quick { align-items: stretch; justify-content: flex-start; }
+.position-quick-label { width: 100%; }
+.position-quick-btns { width: 100%; }
+
+/* 添加弹层实底，避免背景文字透出；已选择状态更明确 */
+.add-modal { background: var(--panel-solid); }
+.search-item.selected .si-add { color: var(--text-3); font-weight: 500; }

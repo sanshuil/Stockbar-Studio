@@ -239,11 +239,8 @@ function renderList() {
           <div class="stock-code">${s.symbol}</div>
           <div class="stock-change ${pnlClass(s.change)}">${fmtChange(s.change)}</div>
           <div class="stock-pnl ${s.cost && s.shares ? pnlClass(floatPnl) : ''}" data-amount>${pnlText}</div>
-          <div class="stock-session">${s.session ? sessionBadge(s.session) : sparkSVG(s.symbol.length + i, up)}</div>
-          <button class="edit-pos-btn" data-edit="${s.symbol}" title="编辑持仓（成本价 / 股数）" aria-label="编辑持仓">
-            <svg viewBox="0 0 24 24" width="13" height="13"><path d="M4 20h4l10-10-4-4L4 16v4zM14 6l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span class="edit-pos-label">持仓</span>
-          </button>
+          <div class="stock-session">${s.session ? sessionBadge(s.session) : ''}</div>
+          <button class="edit-pos-btn" data-edit="${s.symbol}" title="管理持仓（成本价 / 股数）" aria-label="管理持仓">${s.cost && s.shares ? '持仓' : '录入'}</button>
         </div>`;
     });
   }
@@ -1215,7 +1212,11 @@ async function renderSearch(kw) {
     // 已能拿到实时价的标的，预填成本方便直接录持仓
     const q = quotesCache.find(x => x.symbol === sym);
     $('#addCostInput').placeholder = q && q.price ? `现价 ${fmtPrice(q.price)}` : '例如 195.50';
-    $$('.search-item').forEach(el => el.classList.toggle('selected', el === item));
+    $$('.search-item').forEach(el => {
+      el.classList.toggle('selected', el === item);
+      const tag = el.querySelector('.si-add');
+      if (tag) tag.textContent = el === item ? '已选择' : '+ 添加';
+    });
     $('#addCostInput').focus();
   }));
 }
