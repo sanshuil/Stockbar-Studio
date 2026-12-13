@@ -800,3 +800,40 @@ html[data-privacy="hidden"] [data-amount-mask] {
 }
 .share-privacy-row .segmented { flex: none; }
 .share-privacy-row .seg { padding: 5px 12px; }
+
+/* ---------- 滚动容器修复：确保桌面版触摸板上下滚动与工具栏固定 ---------- */
+html[data-env="desktop"] { height: 100%; overflow: hidden; }
+html[data-env="desktop"] body { height: 100%; overflow: hidden; }
+html[data-env="desktop"] .panel { overflow: hidden; }
+html[data-env="desktop"] body[data-view="detail"] .panel {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 38px 18px 16px;
+}
+html[data-env="desktop"] .content-main {
+  flex: 1; min-height: 0; min-width: 0;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+html[data-env="desktop"] .detail-sidebar {
+  min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+}
+html[data-env="desktop"] .stock-list {
+  flex: 1; min-height: 0; max-height: none;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+}
+html[data-env="desktop"] .etf-view {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+html[data-env="desktop"] body .etf-list {
+  max-height: none; overflow: visible;
+}
+.etf-view::-webkit-scrollbar,
+.detail-sidebar::-webkit-scrollbar { width: 5px; }
+.etf-view::-webkit-scrollbar-thumb,
+.detail-sidebar::-webkit-scrollbar-thumb { background: var(--track); border-radius: 4px; }
+
+/* Web 预览改用块级流，避免 flex 居中在矮视口把顶部挤出可滚范围 */
+html[data-env="web"] body { display: block; }
