@@ -197,12 +197,14 @@
           <div class="chart-price-row">
             <span class="chart-price" id="chartPrice" data-amount>345.98</span>
             <span class="chart-change up" id="chartChange">+1.98%</span>
+            <span class="chart-ext-badge" id="chartExtBadge" hidden>盘后实时</span>
           </div>
         </div>
         <button class="mini-share" id="shareStockBtn" title="分享这只股票">分享个股 ↗</button>
         <button class="close-btn" data-close="chartModal" aria-label="关闭">&times;</button>
       </div>
       <div class="chart-session"><span class="chart-date" id="chartDate">2026-12-11</span><span id="chartSession" data-amount>盘中 · 04:00 – 20:00 ET</span></div>
+      <div class="chart-demo-tip" id="chartDemoTip" hidden>分时数据暂不可用 · 当前为演示曲线</div>
       <div class="chart-wrap">
         <canvas id="chartCanvas"></canvas>
         <div class="chart-crosshair-v" id="crossV"></div>
@@ -243,7 +245,7 @@
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><strong>菜单栏显示</strong><span>在顶部菜单栏展示实时价格</span></div>
+          <div class="setting-info"><strong>菜单栏显示</strong><span>在顶部菜单栏展示实时涨跌</span></div>
           <label class="switch"><input type="checkbox" id="menuBarSwitch" checked><span class="slider"></span></label>
         </div>
         <div class="setting-row">
@@ -258,12 +260,21 @@
           <select class="select-input" id="fixedSymbolSelect"></select>
         </div>
         <div class="setting-row">
+          <div class="setting-info"><strong>菜单栏隐私</strong><span id="menuPrivacyHint">预览：会稽山 +3.79%</span></div>
+          <div class="segmented" id="menuPrivacySeg">
+            <button class="seg active" data-value="off" title="显示简称与涨跌幅">标准</button>
+            <button class="seg" data-value="stealth" title="隐藏中文股名与%，仅显示短码与涨跌点数，托盘打码">隐蔽</button>
+            <button class="seg" data-value="icon" title="菜单栏不显示任何文字，仅保留极简图标">纯图标</button>
+          </div>
+        </div>
+        <div class="setting-row">
           <div class="setting-info"><strong>开盘自启</strong><span>登录 macOS 时自动启动</span></div>
           <label class="switch"><input type="checkbox" id="launchSwitch"><span class="slider"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-info"><strong>刷新间隔</strong><span>行情自动刷新频率</span></div>
           <select class="select-input" id="refreshSelect">
+            <option value="3">3 秒</option>
             <option value="5">5 秒</option>
             <option value="10" selected>10 秒</option>
             <option value="30">30 秒</option>

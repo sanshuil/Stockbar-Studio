@@ -224,10 +224,24 @@ fn normalize_symbol(symbol: &str, market: &Market) -> String {
             format!("hk{:0>5}", digits)
         }
         Market::US => {
-            let ticker = value
+            let raw = value
                 .trim_start_matches("us_")
-                .trim_start_matches("gb_");
+                .trim_start_matches("gb_")
+                .trim_start_matches("us");
+            // 去掉腾讯搜索返回的交易所后缀（如 tsla.oq / baba.n / spy.am）
+            let ticker = strip_us_exchange_suffix(raw);
             format!("us_{ticker}")
         }
     }
+}
+
+fn strip_us_exchange_suffix(ticker: &str) -> &str {
+    for suffix in [".oq", ".n", ".am", ".a", ".o", ".k", ".p", ".us"] {
+        if let Some(base) = ticker.strip_suffix(suffix) {
+            if !base.is_empty() {
+                return base;
+            }
+        }
+    }
+    ticker
 }

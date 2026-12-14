@@ -367,21 +367,25 @@ html[data-theme="light"] .ico-sun { display: block; }
 .chart-stat .cs-value { font-size: 12px; font-family: var(--font-mono); font-weight: 600; }
 
 /* 设置弹层 */
-.settings-body { padding: 4px 22px 8px; }
+.settings-modal { background: var(--panel-solid); max-height: 90vh; display: flex; flex-direction: column; }
+.settings-body { padding: 4px 22px 8px; flex: 1; min-height: 0; overflow-y: auto; }
+.settings-body::-webkit-scrollbar { width: 5px; }
+.settings-body::-webkit-scrollbar-thumb { background: var(--track); border-radius: 4px; }
 .setting-row {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--divider);
+  gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--divider);
 }
 .setting-row:last-child { border-bottom: none; }
-.setting-info { display: flex; flex-direction: column; gap: 3px; }
+.setting-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .setting-info strong { font-size: 12.5px; font-weight: 600; }
-.setting-info span { font-size: 10.5px; color: var(--text-3); }
-.segmented { display: flex; background: var(--chip-bg); border-radius: 9px; padding: 3px; }
+.setting-info span { font-size: 10.5px; color: var(--text-3); line-height: 1.35; }
+.segmented { display: flex; flex-shrink: 0; background: var(--chip-bg); border-radius: 9px; padding: 3px; }
 .seg {
   border: none; background: transparent; color: var(--text-2); cursor: pointer;
   padding: 5px 10px; border-radius: 7px; font-size: 11px; font-family: var(--font-sans);
-  transition: all .2s var(--ease);
+  white-space: nowrap; transition: all .2s var(--ease);
 }
+#menuPrivacySeg .seg { padding: 5px 8px; }
 .seg.active { background: var(--card-hover); color: var(--text); box-shadow: 0 2px 6px rgba(0,0,0,.1); font-weight: 600; }
 .select-input {
   background: var(--chip-bg); color: var(--text); border: 1px solid var(--card-border);
@@ -981,3 +985,18 @@ body[data-view="compact"] .stock-change { padding-right: 44px; }
 /* 添加弹层实底，避免背景文字透出；已选择状态更明确 */
 .add-modal { background: var(--panel-solid); }
 .search-item.selected .si-add { color: var(--text-3); font-weight: 500; }
+
+/* ---------- K 线弹层：盘外实时徽章与演示数据提示 ---------- */
+.chart-ext-badge {
+  align-self: center;
+  margin-left: 8px; padding: 2px 7px; border-radius: 999px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: .3px;
+  color: var(--accent); background: rgba(91,141,239,.14);
+  border: 1px solid rgba(91,141,239,.3);
+}
+.chart-demo-tip {
+  margin: 0 22px 6px; padding: 6px 10px; border-radius: 8px;
+  font-size: 10px; color: var(--text-3);
+  background: var(--card-bg); border: 1px dashed var(--card-border);
+  text-align: center;
+}

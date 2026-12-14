@@ -29,10 +29,13 @@ pub struct Quote {
     pub symbol: String,
     pub price: f64,
     pub change_percent: f64,
-    /// 盘前/盘后描述，例如「盘后 341.90 +0.15%」；无盘外行情时为空串。
+    /// 盘前/盘后/夜盘描述，例如「夜盘 351.75 +0.74%」；无盘外行情时为空串。
     pub session: String,
-    /// 盘前/盘后价格，无数据时为 None。
+    /// 盘前/盘后/夜盘价格，无数据时为 None。
     pub session_price: Option<f64>,
+    /// 盘前/盘后/夜盘涨跌幅（%），无数据时为 None。
+    #[serde(default)]
+    pub session_change: Option<f64>,
     /// 行情时间，格式 `YYYY-MM-DD HH:MM:SS`。
     pub updated_at: String,
 }

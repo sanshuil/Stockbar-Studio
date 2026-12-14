@@ -7,11 +7,40 @@ use serde_json::Value;
 const QUOTE_URL: &str = "https://qt.gtimg.cn/q=";
 const MINUTE_URL: &str = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=";
 
-/// 批量拉取港股行情，codes 形如 `hk00700`。
+/// 批量拉取港股实时行情，codes 形如 `hk00700`。
+/// 腾讯 `hk` 前缀带 15 分钟延时，请求时统一转为 `r_hk` 实时前缀；
+/// 若个别代码 `r_hk` 无返回，自动回退一次原 `hk` 前缀补齐。
 pub async fn fetch_quotes(codes: &[String]) -> Result<Vec<Quote>, String> {
     if codes.is_empty() {
         return Ok(Vec::new());
     }
+    let realtime_codes: Vec<String> = codes
+        .iter()
+        .map(|code| {
+            if code.starts_with("hk") {
+                format!("r_{code}")
+            } else {
+                code.clone()
+            }
+        })
+        .collect();
+    let mut quotes = fetch_raw_quotes(&realtime_codes).await?;
+
+    // 兜底：若个别港股 `r_hk` 未返回数据，用原代码补拉一次。
+    let missing: Vec<String> = codes
+        .iter()
+        .filter(|code| !quotes.iter().any(|q| q.symbol == **code))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        if let Ok(fallback) = fetch_raw_quotes(&missing).await {
+            quotes.extend(fallback);
+        }
+    }
+    Ok(quotes)
+}
+
+async fn fetch_raw_quotes(codes: &[String]) -> Result<Vec<Quote>, String> {
     let url = format!("{}{}", QUOTE_URL, codes.join(","));
     let bytes = http_client()?
         .get(url)
@@ -26,7 +55,7 @@ pub async fn fetch_quotes(codes: &[String]) -> Result<Vec<Quote>, String> {
     Ok(parse_quotes(&decode_gbk(&bytes)))
 }
 
-/// 解析 `v_hk00700="字段1~字段2~...";`。
+/// 解析 `v_hk00700="..."` 或实时前缀 `v_r_hk00700="..."`。
 fn parse_quotes(text: &str) -> Vec<Quote> {
     let mut quotes = Vec::new();
     for line in text.lines() {
@@ -34,9 +63,10 @@ fn parse_quotes(text: &str) -> Vec<Quote> {
         let Some((head, body)) = line.split_once('=') else {
             continue;
         };
-        let Some(code) = head.strip_prefix("v_") else {
+        let Some(raw_code) = head.strip_prefix("v_") else {
             continue;
         };
+        let code = raw_code.strip_prefix("r_").unwrap_or(raw_code);
         let payload = body
             .trim()
             .trim_end_matches(';')
@@ -67,6 +97,7 @@ fn parse_quotes(text: &str) -> Vec<Quote> {
             change_percent,
             session: String::new(),
             session_price: None,
+            session_change: None,
             updated_at,
         });
     }

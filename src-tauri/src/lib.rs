@@ -18,6 +18,7 @@ use tauri::{App, AppHandle, Emitter, Manager, Wry};
 const MENU_OPEN: &str = "open_panel";
 const MENU_ADD_STOCK: &str = "add_stock";
 const MENU_REFRESH: &str = "refresh_quotes";
+const MENU_TOGGLE_PRIVACY: &str = "toggle_menubar_privacy";
 const MENU_QUIT: &str = "quit_app";
 /// 动态股票菜单项 id 前缀（股票 symbol 跟随其后）。
 const MENU_STOCK_PREFIX: &str = "stock:";
@@ -47,6 +48,10 @@ pub fn run() {
             commands::get_menubar_mode,
             commands::set_menubar_symbol,
             commands::get_menubar_symbol,
+            commands::set_menubar_privacy,
+            commands::get_menubar_privacy,
+            commands::set_hide_amount,
+            commands::get_hide_amount,
             commands::set_window_mode,
             commands::get_etf_board,
         ])
@@ -63,6 +68,11 @@ pub fn run() {
                     // 通知前端刷新行情（前端监听该事件后调用真实接口）。
                     let _ = app.emit("tray-refresh", ());
                     show_main_window(app);
+                }
+                MENU_TOGGLE_PRIVACY => {
+                    // 静默切换隐私模式，不弹出主窗口，并通知前端同步设置状态。
+                    let next = app.state::<AppState>().toggle_menubar_privacy();
+                    let _ = app.emit("menubar-privacy-changed", next);
                 }
                 MENU_QUIT => app.exit(0),
                 _ if id.starts_with(MENU_STOCK_PREFIX) => {
@@ -107,23 +117,46 @@ fn setup_tray(app: &mut App) -> tauri::Result<TrayIcon<Wry>> {
         .build(app)
 }
 
-/// 构建托盘菜单：持仓汇总（灰）→ 股票列表 → 打开面板 / 刷新 / 退出。
-/// quotes 传入时显示每只股票的涨跌，否则显示占位文字。
+/// 构建托盘菜单：持仓汇总（灰）→ 股票列表 → 打开面板 / 刷新 / 隐蔽模式 / 退出。
+/// 隐私模式或主界面「隐藏金额」开启时，汇总行自动打码；隐私模式下股票名同步脱敏为代码。
 fn build_tray_menu(
     app: &AppHandle,
     quotes: &[Quote],
     summary: Option<&str>,
 ) -> tauri::Result<tauri::menu::Menu<Wry>> {
+    let state = app.state::<AppState>();
+    let privacy = state.menubar_privacy();
+    let is_private = privacy != "off";
+    let mask_summary = is_private || state.hide_amount();
+    let summary_text = if mask_summary {
+        "持仓 ••••• · 浮盈 •••••"
+    } else {
+        summary.unwrap_or("持仓汇总加载中…")
+    };
+
     let mut builder = MenuBuilder::new(app)
-        .text("summary_disabled", summary.unwrap_or("持仓汇总加载中…"))
+        .text("summary_disabled", summary_text)
         .separator();
     // 预留若干股票菜单项 id（默认占位，刷新时重建）。
-    let stocks = app.state::<AppState>().list_stocks();
+    let stocks = state.list_stocks();
     for stock in stocks.iter() {
         let quote = quotes.iter().find(|q| q.symbol == stock.symbol);
+        let display_name = if is_private {
+            stealth_code(&stock.symbol)
+        } else {
+            short_name(&stock.name)
+        };
         let label = match quote {
-            Some(q) => format!("{} {:+.2}%", short_name(&stock.name), q.change_percent),
-            None => short_name(&stock.name),
+            Some(q) => {
+                let chg = q.session_change.unwrap_or(q.change_percent);
+                if !is_private && !q.session.is_empty() {
+                    let tag = q.session.split_whitespace().next().unwrap_or("盘外");
+                    format!("{} {:+.2}% · {}", display_name, chg, tag)
+                } else {
+                    format!("{} {:+.2}%", display_name, chg)
+                }
+            }
+            None => display_name,
         };
         let item = MenuItem::with_id(
             app,
@@ -135,8 +168,14 @@ fn build_tray_menu(
         // Menu 内部持有 Arc 副本，临时 item 被 drop 后菜单项仍有效。
         builder = builder.item(&item);
     }
+    let privacy_label = match privacy.as_str() {
+        "stealth" => "隐蔽模式：已开启 ✓",
+        "icon" => "纯图标隐蔽：已开启 ✓",
+        _ => "开启隐蔽模式",
+    };
     let menu = builder
         .separator()
+        .text(MENU_TOGGLE_PRIVACY, privacy_label)
         .text(MENU_OPEN, "打开面板")
         .text(MENU_ADD_STOCK, "添加股票")
         .text(MENU_REFRESH, "刷新行情")
@@ -168,8 +207,8 @@ fn setup_close_to_hide(app: &App) {
     }
 }
 
-/// 启动后台定时刷新：每 10 秒拉取自选行情，把第一只有持仓（无持仓则第一只）
-/// 股票的「名称 价格 涨跌幅」写入菜单栏标题。
+/// 启动后台定时刷新：每 10 秒拉取自选行情，同时监听设置/隐私变更信号，
+/// 变更时复用缓存行情 0 延迟重绘菜单栏标题与托盘菜单。
 ///
 /// `TrayIcon` 是 Send + Sync，且 `set_title` 内部已自动切回主线程执行，
 /// 因此可直接在 tokio 任务里调用。
@@ -178,43 +217,54 @@ fn spawn_menubar_refresh(app: AppHandle, tray: TrayIcon<Wry>) {
         // interval 首个 tick 立即完成，保证启动后菜单栏尽快出现行情。
         let mut ticker = tokio::time::interval(Duration::from_secs(MENUBAR_REFRESH_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // 记录上一次标题：内容不变时跳过 set_title，避免菜单栏无谓重绘。
+        let notifier = app.state::<AppState>().menubar_notifier();
+        // 记录上一次标题与缓存行情：设置/隐私切换时无需等待网络即可秒刷。
         let mut last_text = String::new();
+        let mut cached_quotes: Vec<Quote> = Vec::new();
         loop {
-            ticker.tick().await;
-
-            // 前端设置项关闭时清空菜单栏文字。
-            if !app.state::<AppState>().menubar_display() {
-                clear_title(&tray, &mut last_text);
-                continue;
-            }
-
-            let stocks = app.state::<AppState>().list_stocks();
-            if stocks.is_empty() {
-                clear_title(&tray, &mut last_text);
-                continue;
-            }
-
-            // 复用 fetch_quotes command 的行情聚合逻辑（新浪 + 腾讯双路）。
-            let quotes = match commands::fetch_quotes(stocks.clone()).await {
-                Ok(q) => q,
-                Err(error) => {
-                    // 拉取失败时保留上一次标题，仅记录日志等待下个周期。
-                    tracing::warn!("菜单栏行情刷新失败: {}", error);
-                    continue;
-                }
+            let from_timer = tokio::select! {
+                _ = ticker.tick() => true,
+                _ = notifier.notified() => false,
             };
-            let text = menubar_text(&stocks, &quotes, &app.state::<AppState>());
 
-            // 同步重建托盘菜单：顶部显示持仓汇总，每只股票带实时涨跌。
-            let summary_text = commands::get_summary(quotes.clone(), stocks.clone());
-            let summary_label = format!(
-                "持仓 ¥{:.0} · 浮盈 {:+.0}",
-                summary_text.market_value, summary_text.float_pnl
-            );
-            if let Ok(new_menu) = build_tray_menu(&app, &quotes, Some(&summary_label)) {
+            let state = app.state::<AppState>();
+            let stocks = state.list_stocks();
+
+            // 定时 tick 或尚无缓存时拉取最新行情；配置切换时直接复用缓存即时重绘。
+            let need_fetch = from_timer || cached_quotes.is_empty();
+            if need_fetch && !stocks.is_empty() {
+                match commands::fetch_quotes(stocks.clone()).await {
+                    Ok(q) => cached_quotes = q,
+                    Err(error) => {
+                        tracing::warn!("菜单栏行情刷新失败: {}", error);
+                        if cached_quotes.is_empty() {
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 同步重建托盘菜单（即使关闭菜单栏文字或开启纯图标隐蔽，托盘菜单仍保持最新）。
+            let summary_label = if !cached_quotes.is_empty() {
+                let summary_text = commands::get_summary(cached_quotes.clone(), stocks.clone());
+                Some(format!(
+                    "持仓 ¥{:.0} · 浮盈 {:+.0}",
+                    summary_text.market_value, summary_text.float_pnl
+                ))
+            } else {
+                None
+            };
+            if let Ok(new_menu) = build_tray_menu(&app, &cached_quotes, summary_label.as_deref()) {
                 let _ = tray.set_menu(Some(new_menu));
             }
+
+            // 前端关闭菜单栏显示、自选为空、或处于「纯图标」隐蔽模式时清空顶部文字。
+            if !state.menubar_display() || stocks.is_empty() || state.menubar_privacy() == "icon" {
+                clear_title(&tray, &mut last_text);
+                continue;
+            }
+
+            let text = menubar_text(&stocks, &cached_quotes, &state, from_timer);
             if text != last_text {
                 if let Err(error) = tray.set_title(Some(&text)) {
                     tracing::warn!("更新菜单栏标题失败: {}", error);
@@ -236,10 +286,15 @@ fn clear_title(tray: &TrayIcon<Wry>, last_text: &mut String) {
 }
 
 /// 从自选列表选一只展示：优先第一只有持仓且有行情的股票，其次第一只有行情的股票。
-/// 主人要求简洁：只显示「股票简称 + 涨跌幅」，如 `英伟达 -5.46%`，不含价格。
-/// 名称超过 4 个字符时截断（如「恒生科技ETF华泰柏瑞」→「恒生科技」），避免挤爆菜单栏。
-/// 无任何行情时返回空串（隐藏文字）。
-fn menubar_text(stocks: &[Stock], quotes: &[Quote], state: &AppState) -> String {
+/// - 标准模式（off）：「简称 + 涨跌幅」，如 `会稽山 +3.79%`，不含价格。
+/// - 隐蔽模式（stealth）：隐藏中文股名与 `%`，仅显示数字/短码与涨跌点数，如 `1579 +3.8` / `0100 -5.3`。
+/// - 纯图标模式（icon）：由调用方清空标题。
+fn menubar_text(
+    stocks: &[Stock],
+    quotes: &[Quote],
+    state: &AppState,
+    advance_rotate: bool,
+) -> String {
     let quote_of = |stock: &Stock| quotes.iter().find(|quote| quote.symbol == stock.symbol);
     let mode = state.menubar_mode();
     let picked = if mode == "fixed" {
@@ -265,16 +320,51 @@ fn menubar_text(stocks: &[Stock], quotes: &[Quote], state: &AppState) -> String 
         if with_quotes.is_empty() {
             None
         } else {
-            let idx = state.next_rotate_index(with_quotes.len());
+            let idx = if advance_rotate {
+                state.next_rotate_index(with_quotes.len())
+            } else {
+                state.current_rotate_index(with_quotes.len())
+            };
             Some(with_quotes[idx])
         }
     };
     match picked {
         Some(stock) => {
             let quote = quote_of(stock).expect("picked stock 必有对应行情");
-            format!("{} {:+.2}%", short_name(&stock.name), quote.change_percent)
+            let chg = quote.session_change.unwrap_or(quote.change_percent);
+            if state.menubar_privacy() == "stealth" {
+                format!("{} {:+.1}", stealth_short(&stock.symbol), chg)
+            } else {
+                format!("{} {:+.2}%", short_name(&stock.name), chg)
+            }
         }
         None => String::new(),
+    }
+}
+
+/// 隐蔽模式托盘列表用脱敏代码：`sh601579` → `601579`、`hk00100` → `00100`、`us_nvda` → `NVDA`。
+fn stealth_code(symbol: &str) -> String {
+    let raw = symbol.trim();
+    let lower = raw.to_lowercase();
+    let stripped = lower
+        .strip_prefix("sh")
+        .or_else(|| lower.strip_prefix("sz"))
+        .or_else(|| lower.strip_prefix("bj"))
+        .or_else(|| lower.strip_prefix("hk"))
+        .or_else(|| lower.strip_prefix("us_"))
+        .or_else(|| lower.strip_prefix("gb_"))
+        .unwrap_or(&lower);
+    let base = stripped.split('.').next().unwrap_or(stripped);
+    base.to_uppercase()
+}
+
+/// 隐蔽模式顶部菜单栏用超短代号：数字代码取后 4 位（`601579`→`1579`、`00100`→`0100`），字母取前 4 位大写。
+fn stealth_short(symbol: &str) -> String {
+    let code = stealth_code(symbol);
+    if code.chars().all(|c| c.is_ascii_digit()) && code.len() > 4 {
+        code[code.len() - 4..].to_string()
+    } else {
+        code.chars().take(4).collect()
     }
 }
 

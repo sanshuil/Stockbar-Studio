@@ -247,6 +247,30 @@ pub fn get_menubar_symbol(state: State<'_, AppState>) -> String {
     state.menubar_symbol()
 }
 
+/// 设置菜单栏隐私模式：off（标准）/ stealth（隐蔽：仅数字代号与涨跌、托盘打码）/ icon（仅图标）。
+#[tauri::command]
+pub fn set_menubar_privacy(state: State<'_, AppState>, mode: String) -> String {
+    state.set_menubar_privacy(&mode)
+}
+
+/// 读取菜单栏隐私模式。
+#[tauri::command]
+pub fn get_menubar_privacy(state: State<'_, AppState>) -> String {
+    state.menubar_privacy()
+}
+
+/// 同步主界面「隐藏金额」开关到后端（用于托盘汇总打码）。
+#[tauri::command]
+pub fn set_hide_amount(state: State<'_, AppState>, hidden: bool) {
+    state.set_hide_amount(hidden);
+}
+
+/// 读取主界面「隐藏金额」开关状态。
+#[tauri::command]
+pub fn get_hide_amount(state: State<'_, AppState>) -> bool {
+    state.hide_amount()
+}
+
 fn market_code(market: &Market) -> &'static str {
     match market {
         Market::CN => "cn",
@@ -282,10 +306,18 @@ fn hk_code(symbol: &str) -> String {
 
 fn us_ticker(symbol: &str) -> String {
     let value = symbol.trim().to_lowercase();
-    value
+    let raw = value
         .trim_start_matches("us_")
-        .trim_start_matches("gb_")
-        .to_string()
+        .trim_start_matches("gb_");
+    // 兼容历史带交易所后缀的美股代码（如 us_rklb.oq / us_tsla.oq），剥离后缀以匹配新浪 gb_xxx
+    for suffix in [".oq", ".n", ".am", ".a", ".o", ".k", ".p", ".us"] {
+        if let Some(base) = raw.strip_suffix(suffix) {
+            if !base.is_empty() {
+                return base.to_string();
+            }
+        }
+    }
+    raw.to_string()
 }
 
 /// 切换窗口形态：compact（简洁浮窗 452×720 固定）/ detail（详细工作台 1000×680 可缩放）。

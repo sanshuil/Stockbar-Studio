@@ -1,61 +1,118 @@
-//! 自选股列表的内存状态与本地 JSON 持久化（含滚动备份）。
+//! 自选股列表与菜单栏偏好的内存状态及本地 JSON 持久化（含滚动备份）。
 
 use crate::models::{Market, Stock};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::Notify;
 use tracing::warn;
 
 /// 最多保留 10 份滚动备份。
 const MAX_BACKUPS: usize = 10;
 
+/// 持久化到本地 `settings.json` 的菜单栏与隐私偏好，保证重启后从第 0 秒即生效。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct UiSettings {
+    menubar_display: bool,
+    menubar_mode: String,
+    menubar_symbol: String,
+    /// 菜单栏隐私模式："off" 标准 / "stealth" 隐蔽（代码+涨跌、托盘打码）/ "icon" 仅图标。
+    menubar_privacy: String,
+    /// 主界面顶部「隐藏金额」开关状态，同步给托盘汇总行打码。
+    hide_amount: bool,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            menubar_display: true,
+            menubar_mode: "rotate".to_string(),
+            menubar_symbol: String::new(),
+            menubar_privacy: "off".to_string(),
+            hide_amount: false,
+        }
+    }
+}
+
+/// 校验并归一化菜单栏隐私模式值。
+pub fn normalize_privacy_mode(mode: &str) -> String {
+    match mode {
+        "stealth" => "stealth".to_string(),
+        "icon" => "icon".to_string(),
+        _ => "off".to_string(),
+    }
+}
+
 /// 应用共享状态：股票列表在内存中由 Mutex 保护，变更即写盘。
 pub struct AppState {
     stocks: Mutex<Vec<Stock>>,
     file_path: PathBuf,
+    settings_path: PathBuf,
     /// 是否在系统菜单栏显示实时行情（前端设置项联动，默认开启）。
     menubar_display: AtomicBool,
     /// 菜单栏显示模式："fixed" 固定单只 / "rotate" 轮转所有自选股。
     menubar_mode: Mutex<String>,
     /// 固定模式下显示哪只股票（symbol）；空表示自动选第一只持仓股。
     menubar_symbol: Mutex<String>,
+    /// 菜单栏隐私模式："off" / "stealth" / "icon"。
+    menubar_privacy: Mutex<String>,
+    /// 主界面「隐藏金额」状态（开启时托盘汇总同步打码）。
+    hide_amount: AtomicBool,
     /// 轮转模式下的当前索引。
     rotate_index: Mutex<usize>,
+    /// 通知菜单栏后台任务立刻重绘（无需等待下一个定时周期）。
+    menubar_notify: Arc<Notify>,
 }
 
 impl AppState {
     /// 启动时读取本地文件构建状态；读取失败时使用空列表。
     pub fn new() -> Self {
         let file_path = data_file_path();
+        let settings_path = settings_file_path();
+        let ui = load_settings(&settings_path);
         let loaded = load_stocks(&file_path);
         // 首次启动（无本地文件）：写入一组默认自选股，避免界面空白。
-        let stocks = if loaded.is_empty() {
-            let defaults = default_stocks();
-            let state = Self {
-                stocks: Mutex::new(defaults.clone()),
-                file_path,
-                menubar_display: AtomicBool::new(true),
-                menubar_mode: Mutex::new("rotate".to_string()),
-                menubar_symbol: Mutex::new(String::new()),
-                rotate_index: Mutex::new(0),
-            };
-            if let Err(e) = state.persist(&defaults) {
+        let (stocks, need_persist) = if loaded.is_empty() {
+            (default_stocks(), true)
+        } else {
+            (loaded, false)
+        };
+        let state = Self {
+            stocks: Mutex::new(stocks.clone()),
+            file_path,
+            settings_path,
+            menubar_display: AtomicBool::new(ui.menubar_display),
+            menubar_mode: Mutex::new(if ui.menubar_mode == "fixed" {
+                "fixed".to_string()
+            } else {
+                "rotate".to_string()
+            }),
+            menubar_symbol: Mutex::new(ui.menubar_symbol),
+            menubar_privacy: Mutex::new(normalize_privacy_mode(&ui.menubar_privacy)),
+            hide_amount: AtomicBool::new(ui.hide_amount),
+            rotate_index: Mutex::new(0),
+            menubar_notify: Arc::new(Notify::new()),
+        };
+        if need_persist {
+            if let Err(e) = state.persist(&stocks) {
                 warn!("写入默认股票列表失败: {}", e);
             }
-            return state;
-        } else {
-            loaded
-        };
-        Self {
-            stocks: Mutex::new(stocks),
-            file_path,
-            menubar_display: AtomicBool::new(true),
-            menubar_mode: Mutex::new("rotate".to_string()),
-            menubar_symbol: Mutex::new(String::new()),
-            rotate_index: Mutex::new(0),
         }
+        state
+    }
+
+    /// 供后台托盘任务订阅即时重绘信号。
+    pub fn menubar_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.menubar_notify)
+    }
+
+    /// 唤醒菜单栏后台任务立刻重绘标题与托盘菜单。
+    pub fn notify_menubar(&self) {
+        self.menubar_notify.notify_one();
     }
 
     /// 返回股票列表副本。
@@ -71,9 +128,11 @@ impl AppState {
         self.menubar_display.load(Ordering::Relaxed)
     }
 
-    /// 设置菜单栏行情显示开关。
+    /// 设置菜单栏行情显示开关并写盘。
     pub fn set_menubar_display(&self, enabled: bool) {
         self.menubar_display.store(enabled, Ordering::Relaxed);
+        self.persist_settings();
+        self.notify_menubar();
     }
 
     // ---------- 菜单栏显示模式（固定 / 轮转） ----------
@@ -86,11 +145,17 @@ impl AppState {
             .unwrap_or_else(|_| "rotate".to_string())
     }
 
-    /// 设置显示模式。
+    /// 设置显示模式并写盘。
     pub fn set_menubar_mode(&self, mode: &str) {
         if let Ok(mut m) = self.menubar_mode.lock() {
-            *m = if mode == "fixed" { "fixed".to_string() } else { "rotate".to_string() };
+            *m = if mode == "fixed" {
+                "fixed".to_string()
+            } else {
+                "rotate".to_string()
+            };
         }
+        self.persist_settings();
+        self.notify_menubar();
     }
 
     /// 固定模式下指定的股票 symbol（空 = 自动选第一只持仓股）。
@@ -101,10 +166,79 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// 设置固定显示的股票 symbol。
+    /// 设置固定显示的股票 symbol 并写盘。
     pub fn set_menubar_symbol(&self, symbol: &str) {
         if let Ok(mut s) = self.menubar_symbol.lock() {
             *s = symbol.to_string();
+        }
+        self.persist_settings();
+        self.notify_menubar();
+    }
+
+    // ---------- 菜单栏隐私模式（标准 / 隐蔽 / 仅图标） ----------
+
+    /// 当前隐私模式："off" | "stealth" | "icon"。
+    pub fn menubar_privacy(&self) -> String {
+        self.menubar_privacy
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_else(|_| "off".to_string())
+    }
+
+    /// 设置菜单栏隐私模式并写盘。
+    pub fn set_menubar_privacy(&self, mode: &str) -> String {
+        let normalized = normalize_privacy_mode(mode);
+        if let Ok(mut m) = self.menubar_privacy.lock() {
+            *m = normalized.clone();
+        }
+        self.persist_settings();
+        self.notify_menubar();
+        normalized
+    }
+
+    /// 托盘一键切换隐私模式：标准 → 隐蔽；隐蔽或纯图标 → 标准。
+    pub fn toggle_menubar_privacy(&self) -> String {
+        let next = if self.menubar_privacy() == "off" {
+            "stealth"
+        } else {
+            "off"
+        };
+        self.set_menubar_privacy(next)
+    }
+
+    /// 主界面「隐藏金额」开关状态。
+    pub fn hide_amount(&self) -> bool {
+        self.hide_amount.load(Ordering::Relaxed)
+    }
+
+    /// 同步主界面「隐藏金额」状态并写盘。
+    pub fn set_hide_amount(&self, hidden: bool) {
+        self.hide_amount.store(hidden, Ordering::Relaxed);
+        self.persist_settings();
+        self.notify_menubar();
+    }
+
+    /// 将当前菜单栏/隐私偏好原子写入 `settings.json`。
+    fn persist_settings(&self) {
+        let snapshot = UiSettings {
+            menubar_display: self.menubar_display(),
+            menubar_mode: self.menubar_mode(),
+            menubar_symbol: self.menubar_symbol(),
+            menubar_privacy: self.menubar_privacy(),
+            hide_amount: self.hide_amount(),
+        };
+        if let Some(dir) = self.settings_path.parent() {
+            if let Err(e) = fs::create_dir_all(dir) {
+                warn!("创建偏好目录失败: {}", e);
+                return;
+            }
+        }
+        let Ok(json) = serde_json::to_string_pretty(&snapshot) else {
+            return;
+        };
+        let tmp = self.settings_path.with_extension("json.tmp");
+        if fs::write(&tmp, json.as_bytes()).is_ok() {
+            let _ = fs::rename(&tmp, &self.settings_path);
         }
     }
 
@@ -122,6 +256,22 @@ impl AppState {
         }
     }
 
+    /// 轮转模式下查看当前正在展示的索引（不推进，用于隐私/设置即时重绘）。
+    pub fn current_rotate_index(&self, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        if let Ok(idx) = self.rotate_index.lock() {
+            if *idx == 0 {
+                0
+            } else {
+                (*idx - 1) % len
+            }
+        } else {
+            0
+        }
+    }
+
     /// 添加股票；symbol 重复时返回错误。
     pub fn add_stock(&self, stock: Stock) -> Result<(), String> {
         let mut stocks = self.lock()?;
@@ -129,7 +279,12 @@ impl AppState {
             return Err(format!("股票 {} 已在列表中", stock.symbol));
         }
         stocks.push(stock);
-        self.persist(&stocks)
+        let res = self.persist(&stocks);
+        drop(stocks);
+        if res.is_ok() {
+            self.notify_menubar();
+        }
+        res
     }
 
     /// 按 symbol 删除股票。
@@ -140,7 +295,12 @@ impl AppState {
         if stocks.len() == before {
             return Err(format!("未找到股票 {}", symbol));
         }
-        self.persist(&stocks)
+        let res = self.persist(&stocks);
+        drop(stocks);
+        if res.is_ok() {
+            self.notify_menubar();
+        }
+        res
     }
 
     /// 更新指定股票的成本与股数。
@@ -152,7 +312,12 @@ impl AppState {
             .ok_or_else(|| format!("未找到股票 {}", symbol))?;
         stock.cost = cost;
         stock.shares = shares;
-        self.persist(&stocks)
+        let res = self.persist(&stocks);
+        drop(stocks);
+        if res.is_ok() {
+            self.notify_menubar();
+        }
+        res
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Vec<Stock>>, String> {
@@ -186,10 +351,26 @@ impl AppState {
 
 /// macOS 数据目录：`~/Library/Application Support/Stockbar-Studio/stocks.json`。
 fn data_file_path() -> PathBuf {
+    app_data_dir().join("stocks.json")
+}
+
+/// 偏好设置文件：`~/Library/Application Support/Stockbar-Studio/settings.json`。
+fn settings_file_path() -> PathBuf {
+    app_data_dir().join("settings.json")
+}
+
+fn app_data_dir() -> PathBuf {
     let base = dirs::data_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Library/Application Support")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Stockbar-Studio").join("stocks.json")
+    base.join("Stockbar-Studio")
+}
+
+fn load_settings(path: &Path) -> UiSettings {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<UiSettings>(&text).ok())
+        .unwrap_or_default()
 }
 
 fn backup_path(path: &Path, index: usize) -> PathBuf {
