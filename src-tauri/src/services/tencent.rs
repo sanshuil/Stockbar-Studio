@@ -67,11 +67,7 @@ fn parse_quotes(text: &str) -> Vec<Quote> {
             continue;
         };
         let code = raw_code.strip_prefix("r_").unwrap_or(raw_code);
-        let payload = body
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .trim_matches('"');
+        let payload = body.trim().trim_end_matches(';').trim().trim_matches('"');
         if payload.is_empty() {
             continue;
         }
@@ -117,8 +113,8 @@ pub async fn fetch_chart(code: &str) -> Result<Vec<ChartPoint>, String> {
         .bytes()
         .await
         .map_err(|e| format!("读取腾讯分时分失败: {e}"))?;
-    let json: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("解析腾讯分时数据失败: {e}"))?;
+    let json: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("解析腾讯分时数据失败: {e}"))?;
     let path = format!("/data/{code}/data/data");
     let rows = json
         .pointer(&path)
@@ -189,7 +185,5 @@ fn format_time(raw: &str) -> String {
 }
 
 fn now_string() -> String {
-    chrono::Local::now()
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }

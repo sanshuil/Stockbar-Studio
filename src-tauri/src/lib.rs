@@ -27,6 +27,7 @@ const MENU_STOCK_PREFIX: &str = "stock:";
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             commands::list_stocks,
@@ -102,7 +103,7 @@ pub fn run() {
 /// macOS 上 `.title()` 即菜单栏中显示的文字，后台任务会通过 `set_title` 动态更新。
 /// 左键点击弹出信息菜单。Tauri 要求托盘必须有 icon，这里用 1x1 透明图占位。
 fn setup_tray(app: &mut App) -> tauri::Result<TrayIcon<Wry>> {
-    let menu = build_tray_menu(&app.app_handle(), &[], None, None)?;
+    let menu = build_tray_menu(app.app_handle(), &[], None, None)?;
     // 透明占位图标在 macOS 上会导致状态项不渲染，改用模板模式的最小图标：
     // 先用应用图标创建，随后设为 template（纯轮廓、随主题变色），视觉上接近"无图标"。
     let icon = app.default_window_icon().unwrap().clone();

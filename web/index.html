@@ -63,7 +63,7 @@
     <!-- 详细模式专用：左侧 widget 栏（仅 body[data-view="detail"] 显示） -->
     <aside class="detail-sidebar" id="detailSidebar">
       <div class="widget">
-        <div class="widget-title">持仓总览</div>
+        <div class="widget-title" id="detailScopeLabel">持仓总览 · 全部</div>
         <div class="widget-hero" id="detailTotal" data-amount>¥ 1,130,349</div>
         <div class="widget-rows">
           <div><span>今日</span><b id="detailDay" class="up" data-amount>+¥10,586</b></div>
@@ -92,7 +92,7 @@
       <div class="summary-top">
         <div class="summary-label">
           <span class="pulse-dot"></span>
-          <span>持仓总览</span>
+          <span id="summaryScopeLabel">持仓总览 · 全部</span>
           <button class="mini-share" id="sharePortfolioBtn" title="分享持仓快照">分享 ↗</button>
         </div>
         <div class="summary-total-wrap">
@@ -165,7 +165,7 @@
 
     <!-- 底部工具栏 -->
     <footer class="toolbar">
-      <button class="tool-btn" id="addStockBtn" title="添加股票（⌘N）">
+      <button class="tool-btn" id="addStockBtn" title="添加股票（⌘K）">
         <svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span>添加</span>
       </button>
@@ -177,7 +177,7 @@
         <svg viewBox="0 0 24 24" width="17" height="17"><path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4m0 16l-4-4m4 4l4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span id="sortLabel">排序</span>
       </button>
-      <button class="tool-btn" id="viewModeBtn" title="切换简洁/详细模式">
+      <button class="tool-btn" id="viewModeBtn" title="切换简洁/详细模式（⌘\）">
         <svg viewBox="0 0 24 24" width="17" height="17"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
         <span id="viewModeLabel">简洁</span>
       </button>
@@ -204,8 +204,14 @@
             <span class="chart-ext-badge" id="chartExtBadge" hidden>盘后实时</span>
           </div>
         </div>
-        <button class="mini-share" id="shareStockBtn" title="分享这只股票">分享个股 ↗</button>
-        <button class="close-btn" data-close="chartModal" aria-label="关闭">&times;</button>
+        <div class="modal-head-actions">
+          <button class="mini-share chart-add-btn" id="chartAddBtn" title="加入自选股" hidden>+ 自选</button>
+          <button class="mini-share" id="shareStockBtn" title="分享这只股票">分享个股 ↗</button>
+          <button class="modal-icon-btn" id="chartAlertBtn" title="管理这只股票的提醒" aria-label="管理这只股票的提醒">
+            <svg viewBox="0 0 24 24" width="14" height="14"><path d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9zM10 21h4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="close-btn" data-close="chartModal" aria-label="关闭">&times;</button>
+        </div>
       </div>
       <div class="chart-session"><span class="chart-date" id="chartDate">2026-12-11</span><span id="chartSession" data-amount>盘中 · 04:00 – 20:00 ET</span></div>
       <div class="chart-demo-tip" id="chartDemoTip" hidden>分时数据暂不可用 · 当前为演示曲线</div>
@@ -285,8 +291,42 @@
             <option value="60">60 秒</option>
           </select>
         </div>
+        <div class="settings-section-title">提醒 <span>开关独立生效，总开关关闭时保留全部规则</span></div>
         <div class="setting-row">
-          <div class="setting-info"><strong>🤖 Agent 接口</strong><span>供 AI agent 读取行情的本地 API，点击复制</span></div>
+          <div class="setting-info"><strong>总开关</strong><span>关闭后不发送任何提醒，规则仍然保留</span></div>
+          <label class="switch"><input type="checkbox" id="alertMasterSwitch" checked><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>个股涨跌幅</strong><span>按自选股自定义阈值提醒</span></div>
+          <label class="switch"><input type="checkbox" id="alertStockSwitch" checked><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>国家队上班</strong><span>ETF 放量且主动净买入为正</span></div>
+          <label class="switch"><input type="checkbox" id="alertEtfWorkSwitch" checked><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>国家队没上班</strong><span>ETF 量能与净买入均偏冷</span></div>
+          <label class="switch"><input type="checkbox" id="alertEtfOffSwitch"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>看不清</strong><span>ETF 放量或净买入仅一项成立</span></div>
+          <label class="switch"><input type="checkbox" id="alertEtfUnclearSwitch"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>放量出货</strong><span>ETF 放量且主动净卖出明显</span></div>
+          <label class="switch"><input type="checkbox" id="alertEtfDumpSwitch" checked><span class="slider"></span></label>
+        </div>
+        <div class="setting-row" data-alert-sub>
+          <div class="setting-info"><strong>提示音</strong><span>发送提醒通知时伴随提示音</span></div>
+          <label class="switch"><input type="checkbox" id="alertSoundSwitch"><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><strong>管理个股提醒</strong><span id="alertRuleCount">0 条规则</span></div>
+          <button class="setting-action-btn" id="manageAlertsBtn" title="管理个股提醒">管理 ↗</button>
+        </div>
+        <div class="settings-section-title">接口 <span>供本机 AI Agent 读取行情</span></div>
+        <div class="setting-row">
+          <div class="setting-info"><strong>Agent 接口</strong><span>本地只读 API，点击复制地址</span></div>
           <button class="api-copy-btn" id="apiCopyBtn" title="复制 API 地址">127.0.0.1:8371</button>
         </div>
       </div>
@@ -296,19 +336,64 @@
     </div>
   </div>
 
-  <!-- 添加股票弹层 -->
+  <!-- 个股提醒管理弹层 -->
+  <div class="modal-backdrop" id="alertModal" aria-hidden="true">
+    <div class="modal alert-modal">
+      <div class="modal-head">
+        <div>
+          <h2>个股提醒</h2>
+          <div class="alert-sub">涨跌幅阈值提醒 · 规则不会包含持仓与盈亏信息</div>
+        </div>
+        <button class="close-btn" data-close="alertModal" aria-label="关闭">&times;</button>
+      </div>
+      <div class="alert-body">
+        <div class="alert-list-title">已设规则</div>
+        <div class="alert-rules" id="alertRules"></div>
+        <div class="alert-add">
+          <div class="alert-list-title">添加规则</div>
+          <label class="field-label" for="alertSymbolSelect">股票</label>
+          <select class="select-input" id="alertSymbolSelect"></select>
+          <label class="field-label">方向</label>
+          <div class="segmented" id="alertDirectionSeg">
+            <button class="seg active" data-value="any">任一</button>
+            <button class="seg" data-value="up">涨</button>
+            <button class="seg" data-value="down">跌</button>
+          </div>
+          <div class="alert-fields-grid">
+            <div>
+              <label class="field-label" for="alertThresholdInput">阈值（%）</label>
+              <div class="field-wrap"><input type="number" id="alertThresholdInput" step="0.1" min="0.1" value="3"></div>
+            </div>
+            <div>
+              <label class="field-label" for="alertCooldownInput">冷却（分钟）</label>
+              <div class="field-wrap"><input type="number" id="alertCooldownInput" step="1" min="0" value="30"></div>
+            </div>
+          </div>
+          <label class="field-label">触发方式</label>
+          <div class="segmented" id="alertModeSeg">
+            <button class="seg active" data-value="once">单次</button>
+            <button class="seg" data-value="repeat">重复</button>
+          </div>
+          <div class="alert-hint">单次：当天只提醒一次，次日重新触发；重复：涨跌回落至阈值留出差后，再按冷却时间重复提醒。</div>
+        </div>
+      </div>
+      <div class="modal-foot"><button class="primary-btn" id="alertAddBtn">添加提醒规则</button></div>
+    </div>
+  </div>
+
+  <!-- 搜索 / 添加股票弹层 -->
   <div class="modal-backdrop" id="addModal" aria-hidden="true">
     <div class="modal add-modal">
       <div class="modal-head">
-        <h2>添加股票</h2>
+        <h2>搜索股票</h2>
         <button class="close-btn" data-close="addModal" aria-label="关闭">&times;</button>
       </div>
       <div class="add-search-wrap">
         <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <input type="text" id="searchInput" placeholder="搜索名称 / 代码，如 AAPL、腾讯、600000" autocomplete="off">
+        <input type="text" id="searchInput" placeholder="搜索名称 / 代码，可直接预览、分享或加自选" autocomplete="off">
       </div>
       <div class="search-results" id="searchResults">
-        <div class="search-hint">输入关键词搜索 A股 / 港股 / 美股</div>
+        <div class="search-hint">输入关键词搜索 A股 / 港股 / 美股 · 不用添加也能预览和分享</div>
       </div>
       <!-- 选中标的后展开：可在添加时直接填持仓，留空则仅加自选 -->
       <div class="add-selected" id="addSelected" hidden>
@@ -357,6 +442,9 @@
         <button class="ghost-btn" id="clearPositionBtn">清除持仓</button>
         <button class="primary-btn" id="savePositionBtn">保存</button>
       </div>
+      <div class="position-danger-bar">
+        <button class="danger-link-btn" id="removeStockBtn" type="button">从自选中删除这只股票</button>
+      </div>
     </div>
   </div>
 
@@ -390,6 +478,15 @@
         <button class="primary-btn" id="shareCopyImageBtn">复制图片</button>
       </div>
     </div>
+  </div>
+
+  <!-- 股票行右键菜单 -->
+  <div class="ctx-menu" id="stockContextMenu" role="menu" aria-hidden="true">
+    <button class="ctx-item" type="button" data-ctx="chart">查看分时</button>
+    <button class="ctx-item" type="button" data-ctx="position" id="ctxPosLabel">编辑持仓</button>
+    <button class="ctx-item" type="button" data-ctx="alert">设置提醒</button>
+    <div class="ctx-divider"></div>
+    <button class="ctx-item danger" type="button" data-ctx="remove" id="ctxRemoveBtn">从自选删除</button>
   </div>
 
   <!-- Toast 提示 -->

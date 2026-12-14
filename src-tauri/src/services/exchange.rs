@@ -61,7 +61,11 @@ fn rate_fields<'a>(text: &'a str, code: &str) -> Result<Vec<&'a str>, String> {
 /// 优先用行情自带的时间与日期拼出 `YYYY-MM-DD HH:MM:SS`，否则取本地时间。
 fn updated_at(fields: &[&str]) -> String {
     let time = fields.first().copied().unwrap_or("");
-    let date = fields.iter().find(|value| is_date(value)).copied().unwrap_or("");
+    let date = fields
+        .iter()
+        .find(|value| is_date(value))
+        .copied()
+        .unwrap_or("");
     if is_time(time) && !date.is_empty() {
         format!("{date} {time}")
     } else {
@@ -92,9 +96,7 @@ fn is_time(value: &str) -> bool {
 }
 
 fn now_string() -> String {
-    chrono::Local::now()
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 #[cfg(test)]
@@ -128,13 +130,20 @@ mod tests {
         );
         assert_eq!(parse_rate(real, "fx_susdcny").unwrap().0, 6.6804);
         assert_eq!(parse_rate(real, "fx_shkdcny").unwrap().0, 0.8531331314);
-        assert_eq!(parse_rate(real, "fx_susdcny").unwrap().1, "2026-12-11 14:21:01");
+        assert_eq!(
+            parse_rate(real, "fx_susdcny").unwrap().1,
+            "2026-12-11 14:21:01"
+        );
     }
 
     #[test]
     fn reports_missing_or_invalid_data() {
-        assert!(parse_rate(SAMPLE, "fx_eurcny").unwrap_err().contains("缺少"));
+        assert!(parse_rate(SAMPLE, "fx_eurcny")
+            .unwrap_err()
+            .contains("缺少"));
         let broken = "var hq_str_fx_susdcny=\"14:21:01,abc\";";
-        assert!(parse_rate(broken, "fx_susdcny").unwrap_err().contains("解析失败"));
+        assert!(parse_rate(broken, "fx_susdcny")
+            .unwrap_err()
+            .contains("解析失败"));
     }
 }

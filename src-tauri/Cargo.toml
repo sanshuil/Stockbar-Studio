@@ -1,6 +1,6 @@
 [package]
 name = "stockbar-studio"
-version = "0.4.8"
+version = "0.4.9"
 description = "Stockbar Studio - 跨平台菜单栏股票行情面板"
 authors = ["sanshuil"]
 edition = "2021"
@@ -24,6 +24,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 tracing = "0.1"
 encoding_rs = "0.8"
+tauri-plugin-notification = "2"
 
 [features]
 default = ["custom-protocol"]

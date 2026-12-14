@@ -106,7 +106,11 @@ async fn handle_client(mut stream: TcpStream, app: AppHandle) -> std::io::Result
     let state = app.state::<AppState>();
     // MCP 端点：JSON-RPC 2.0（Streamable HTTP，无状态），供 magpie 等 MCP 客户端接入
     if path == "/mcp" {
-        let msg = if body.is_object() { body.clone() } else { json!({}) };
+        let msg = if body.is_object() {
+            body.clone()
+        } else {
+            json!({})
+        };
         let (status, resp) = handle_mcp(&msg, &app).await;
         return write_json(&mut stream, status, &resp).await;
     }
@@ -124,14 +128,21 @@ fn find_header_end(data: &[u8]) -> Option<usize> {
 }
 
 /// POST 写操作：修改持仓 / 增删自选股。成功后广播事件让前端即时刷新。
-async fn route_post(path: &str, body: &serde_json::Value, app: &AppHandle) -> (u16, serde_json::Value) {
+async fn route_post(
+    path: &str,
+    body: &serde_json::Value,
+    app: &AppHandle,
+) -> (u16, serde_json::Value) {
     let state = app.state::<AppState>();
     let err = |msg: String| (400, json!({"error": msg}));
 
     match path {
         // 修改持仓：{symbol, cost, shares}
         "/api/position" => {
-            let symbol = body.get("symbol").and_then(|v| v.as_str()).map(str::to_string);
+            let symbol = body
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let cost = body.get("cost").and_then(|v| v.as_f64());
             let shares = body.get("shares").and_then(|v| v.as_f64());
             match (symbol, cost, shares) {
@@ -142,7 +153,10 @@ async fn route_post(path: &str, body: &serde_json::Value, app: &AppHandle) -> (u
                     match state.update_stock(&symbol, cost, shares) {
                         Ok(()) => {
                             notify_portfolio_changed(app);
-                            (200, json!({"ok": true, "symbol": symbol, "cost": cost, "shares": shares}))
+                            (
+                                200,
+                                json!({"ok": true, "symbol": symbol, "cost": cost, "shares": shares}),
+                            )
                         }
                         Err(e) => (404, json!({"error": e})),
                     }
@@ -152,8 +166,14 @@ async fn route_post(path: &str, body: &serde_json::Value, app: &AppHandle) -> (u
         }
         // 添加自选股：{symbol, name, market, cost?, shares?}
         "/api/stocks" => {
-            let symbol = body.get("symbol").and_then(|v| v.as_str()).map(str::to_string);
-            let name = body.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let symbol = body
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let name = body
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let market = body
                 .get("market")
                 .and_then(|v| v.as_str())
@@ -183,7 +203,10 @@ async fn route_post(path: &str, body: &serde_json::Value, app: &AppHandle) -> (u
         }
         // 删除自选股：{symbol}
         "/api/stocks/remove" => {
-            let symbol = body.get("symbol").and_then(|v| v.as_str()).map(str::to_string);
+            let symbol = body
+                .get("symbol")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             match symbol {
                 Some(symbol) => match state.remove_stock(&symbol) {
                     Ok(()) => {
@@ -195,7 +218,10 @@ async fn route_post(path: &str, body: &serde_json::Value, app: &AppHandle) -> (u
                 None => err("需要 symbol 字段".into()),
             }
         }
-        _ => (404, json!({"error": "未找到端点", "hint": "POST /api/position, /api/stocks, /api/stocks/remove"})),
+        _ => (
+            404,
+            json!({"error": "未找到端点", "hint": "POST /api/position, /api/stocks, /api/stocks/remove"}),
+        ),
     }
 }
 
@@ -224,9 +250,13 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
             match commands::fetch_quotes(stocks.clone()).await {
                 Ok(quotes) => {
                     // 先刷新汇率再汇总，保证 API 单独调用时也是人民币口径
-                    let rates = commands::fetch_rates_cached().await.unwrap_or(crate::models::ExchangeRates {
-                        usd_cny: 6.68, hkd_cny: 0.853, updated_at: String::new(),
-                    });
+                    let rates = commands::fetch_rates_cached().await.unwrap_or(
+                        crate::models::ExchangeRates {
+                            usd_cny: 6.68,
+                            hkd_cny: 0.853,
+                            updated_at: String::new(),
+                        },
+                    );
                     let summary = commands::summarize(&quotes, &stocks, &rates);
                     (200, json!(summary))
                 }
@@ -241,29 +271,66 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
             Ok(rates) => (200, json!(rates)),
             Err(e) => (502, json!({"error": e})),
         },
-        "/api/chart" => {
-            let symbol = query_param(query, "symbol").unwrap_or("").to_string();
+        "/api/stock/detail" | "/api/stock" => {
+            let symbol = query_param(query, "symbol")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
             if symbol.is_empty() {
-                return (400, json!({"error": "缺少 symbol 参数，如 ?symbol=us_aapl"}));
+                return (
+                    400,
+                    json!({"error": "缺少 symbol 参数，如 ?symbol=us_aapl 或 ?symbol=hk00700&market=hk"}),
+                );
             }
-            // 从持仓列表推断市场
-            let market = state
-                .list_stocks()
-                .iter()
-                .find(|s| s.symbol == symbol)
-                .map(|s| s.market)
-                .unwrap_or(crate::models::Market::US);
+            let market_param = query_param(query, "market");
+            match stock_detail(&symbol, market_param.as_deref(), state).await {
+                Ok(detail) => (200, detail),
+                Err(e) => (502, json!({"error": e})),
+            }
+        }
+        "/api/chart" => {
+            let symbol = query_param(query, "symbol")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if symbol.is_empty() {
+                return (
+                    400,
+                    json!({"error": "缺少 symbol 参数，如 ?symbol=us_aapl"}),
+                );
+            }
+            // 市场优先级：显式参数 > 自选列表 > 代码前缀推断
+            let explicit = match query_param(query, "market")
+                .as_deref()
+                .map(crate::models::Market::deserialize_market)
+                .transpose()
+            {
+                Ok(m) => m,
+                Err(e) => return (400, json!({"error": e})),
+            };
+            let market = explicit
+                .or_else(|| {
+                    state
+                        .list_stocks()
+                        .iter()
+                        .find(|s| s.symbol == symbol)
+                        .map(|s| s.market)
+                })
+                .unwrap_or_else(|| infer_market(&symbol));
             let m = market_str(market);
             match commands::fetch_chart(symbol.clone(), market).await {
                 Ok(points) => {
                     let pts: Vec<ChartPoint> = points;
-                    (200, json!({"symbol": symbol, "market": m, "count": pts.len(), "points": pts}))
+                    (
+                        200,
+                        json!({"symbol": symbol, "market": m, "count": pts.len(), "points": pts}),
+                    )
                 }
                 Err(e) => (502, json!({"error": e})),
             }
         }
         "/api/search" => {
-            let kw = query_param(query, "q").unwrap_or("").to_string();
+            let kw = query_param(query, "q")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
             if kw.is_empty() {
                 return (400, json!({"error": "缺少 q 参数，如 ?q=苹果"}));
             }
@@ -272,21 +339,225 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
                 Err(e) => (502, json!({"error": e})),
             }
         }
-        _ => (404, json!({"error": "未找到端点", "hint": "GET /health, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/chart?symbol=, /api/search?q="})),
+        _ => (
+            404,
+            json!({"error": "未找到端点", "hint": "GET /health, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/stock/detail?symbol=, /api/chart?symbol=, /api/search?q="}),
+        ),
     }
 }
 
-/// 从 query string 取参数值（简单 URL 解码：仅处理 %20 与 +）。
-fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+/// 个股详情：实时行情 + 持仓盈亏 + 分时统计。symbol 可来自自选，也可直接查询。
+async fn stock_detail(
+    symbol: &str,
+    market: Option<&str>,
+    state: &AppState,
+) -> Result<serde_json::Value, String> {
+    let stocks = state.list_stocks();
+    let known = stocks.iter().find(|s| s.symbol == symbol);
+
+    // 市场优先级：显式参数 > 自选列表 > 前缀推断。
+    let market = market
+        .map(crate::models::Market::deserialize_market)
+        .transpose()?
+        .or_else(|| known.map(|s| s.market))
+        .unwrap_or_else(|| infer_market(symbol));
+    let name = known
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| symbol.to_string());
+    let cost = known.map(|s| s.cost).unwrap_or(0.0);
+    let shares = known.map(|s| s.shares).unwrap_or(0.0);
+
+    // 临时 Stock 只用来走行情管线；不写回自选列表。
+    let stock = crate::models::Stock {
+        id: symbol.to_string(),
+        name: name.clone(),
+        market,
+        symbol: symbol.to_string(),
+        cost,
+        shares,
+    };
+
+    let (quote_result, chart_result) = tokio::join!(
+        commands::fetch_quotes(vec![stock]),
+        commands::fetch_chart(symbol.to_string(), market)
+    );
+    let quote = quote_result?
+        .into_iter()
+        .find(|q| q.symbol == symbol)
+        .ok_or_else(|| format!("未取到 {symbol} 的行情"))?;
+    let rates = commands::fetch_rates_cached().await.unwrap_or(
+        crate::models::ExchangeRates {
+            usd_cny: 6.68,
+            hkd_cny: 0.853,
+            updated_at: String::new(),
+        },
+    );
+    let rate = match market {
+        crate::models::Market::CN => 1.0,
+        crate::models::Market::HK => rates.hkd_cny,
+        crate::models::Market::US => rates.usd_cny,
+    };
+
+    // 昨收按常规盘涨跌幅反推（盘外涨跌对应的是盘外价，不是常规收盘价）。
+    let prev_close = if quote.change_percent > -100.0 {
+        Some(quote.price / (1.0 + quote.change_percent / 100.0))
+    } else {
+        None
+    };
+
+    // 分时统计：真实分时可用时才有意义；否则置空，避免 agent 拿到演示数据。
+    let chart_stats = chart_result
+        .as_deref()
+        .ok()
+        .and_then(|pts| chart_stats_json(pts, prev_close));
+    let chart = chart_result
+        .as_deref()
+        .ok()
+        .map(|pts| json!({"count": pts.len(), "points": pts}));
+
+    let has_position = cost > 0.0 && shares > 0.0;
+    let market_value_local = quote.price * shares;
+    // 日盈亏保留涨跌符号：昨收 = 现价 / (1 + 涨跌幅)，当日变动 = 现价 - 昨收
+    let day_pnl_local = quote.price * quote.change_percent / (100.0 + quote.change_percent) * shares;
+    let float_pnl_local = (quote.price - cost) * shares;
+    let position = json!({
+        "has_position": has_position,
+        "cost": cost,
+        "shares": shares,
+        "market_value_local": market_value_local,
+        "market_value_cny": market_value_local * rate,
+        "day_pnl_cny": day_pnl_local * rate,
+        "float_pnl_cny": float_pnl_local * rate,
+        "rate_to_cny": rate,
+    });
+
+    Ok(json!({
+        "symbol": quote.symbol,
+        "name": name,
+        "market": market_str(market),
+        "quote": {
+            "price": quote.price,
+            "change_percent": quote.change_percent,
+            "prev_close": prev_close,
+            "session": quote.session,
+            "session_price": quote.session_price,
+            "session_change": quote.session_change,
+            "updated_at": quote.updated_at,
+        },
+        "position": position,
+        "chart": chart,
+        "chart_stats": chart_stats,
+    }))
+}
+
+/// 从 query 市场字符串解析 Market。
+impl crate::models::Market {
+    fn deserialize_market(value: &str) -> Result<Self, String> {
+        match value.trim().to_lowercase().as_str() {
+            "cn" => Ok(Self::CN),
+            "hk" => Ok(Self::HK),
+            "us" => Ok(Self::US),
+            _ => Err(format!("market 仅支持 cn / hk / us，收到 {value}")),
+        }
+    }
+}
+
+/// 按 symbol 前缀与位数粗略推断市场：sh/sz/bj → CN，hk → HK，6 位数字 → CN，
+/// 5 位及以下纯数字 → HK，其余字母代码 → US。
+fn infer_market(symbol: &str) -> crate::models::Market {
+    let s = symbol.trim().to_lowercase();
+    if s.starts_with("sh") || s.starts_with("sz") || s.starts_with("bj") {
+        return crate::models::Market::CN;
+    }
+    if s.starts_with("hk") || s.starts_with("r_hk") {
+        return crate::models::Market::HK;
+    }
+    if s.starts_with("us_") || s.starts_with("gb_") {
+        return crate::models::Market::US;
+    }
+    let digits = s.chars().filter(|c| c.is_ascii_digit()).count();
+    if digits >= 6 {
+        crate::models::Market::CN
+    } else if digits > 0 && digits <= 5 {
+        crate::models::Market::HK
+    } else {
+        crate::models::Market::US
+    }
+}
+
+/// 从分时点提炼 open / high / low / close / avg / amplitude，供 agent 直接读结论。
+fn chart_stats_json(points: &[ChartPoint], prev_close: Option<f64>) -> Option<serde_json::Value> {
+    if points.is_empty() {
+        return None;
+    }
+    let open = points.first()?.price;
+    let close = points.last()?.price;
+    let high = points.iter().map(|p| p.price).fold(f64::MIN, f64::max);
+    let low = points.iter().map(|p| p.price).fold(f64::MAX, f64::min);
+    let avg = points.last()?.avg_price;
+    let amplitude = prev_close
+        .filter(|p| *p > 0.0)
+        .map(|p| (high - low) / p * 100.0);
+    Some(json!({
+        "open": open,
+        "high": high,
+        "low": low,
+        "close": close,
+        "avg": avg,
+        "amplitude": amplitude,
+        "count": points.len(),
+        "time_range": format!("{} – {}", points.first()?.time, points.last()?.time),
+    }))
+}
+
+/// 从 query string 取参数值并做标准 URL 解码（支持 UTF-8 `%XX` 与 `+` 转空格）。
+fn query_param(query: Option<&str>, key: &str) -> Option<String> {
     let q = query?;
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
-                return Some(v);
+                return Some(url_decode(v));
             }
         }
     }
     None
+}
+
+fn url_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((h << 4) | l);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn market_str(m: crate::models::Market) -> &'static str {
@@ -297,7 +568,11 @@ fn market_str(m: crate::models::Market) -> &'static str {
     }
 }
 
-async fn write_json(stream: &mut TcpStream, status: u16, body: &serde_json::Value) -> std::io::Result<()> {
+async fn write_json(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &serde_json::Value,
+) -> std::io::Result<()> {
     let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
     let reason = match status {
         200 => "OK",
@@ -343,6 +618,16 @@ const MCP_TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{},"required":[]}"#,
     ),
     (
+        "get_etf_board",
+        "获取宽基 ETF 看板（核心池成交额、同时点放量倍数、主动净买入，用于判断国家队动向）",
+        r#"{"type":"object","properties":{},"required":[]}"#,
+    ),
+    (
+        "get_stock_detail",
+        "获取单只股票的完整详情：实时行情、昨收、盘外时段、持仓盈亏、分时统计。未自选的代码也可查询",
+        r#"{"type":"object","properties":{"symbol":{"type":"string","description":"股票代码，如 us_aapl、sh513130、hk03690"},"market":{"type":"string","enum":["cn","hk","us"],"description":"市场；不传则按自选列表或代码前缀推断"}},"required":["symbol"]}"#,
+    ),
+    (
         "get_chart",
         "获取个股当日分时数据（含均价线）。美股覆盖盘前盘中盘后夜盘",
         r#"{"type":"object","properties":{"symbol":{"type":"string","description":"股票代码，如 us_aapl、sh513130、hk03690"}},"required":["symbol"]}"#,
@@ -379,8 +664,8 @@ async fn handle_mcp(msg: &serde_json::Value, app: &AppHandle) -> (u16, serde_jso
         "initialize" => json!({
             "protocolVersion": "2025-03-26",
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": { "name": "stockbar-studio", "version": "0.1.0" },
-            "instructions": "Stockbar Studio 行情 MCP：读取 A股/港股/美股实时行情、持仓盈亏、汇率、分时数据，也可修改持仓与自选股。"
+            "serverInfo": { "name": "stockbar-studio", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": "Stockbar Studio 行情 MCP：读取 A股/港股/美股实时行情、持仓盈亏、汇率、宽基 ETF 看板、个股详情与分时数据，也可修改持仓与自选股。"
         }),
         "ping" | "notifications/initialized" => {
             if id.is_null() {
@@ -437,9 +722,14 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
             .map(|q| json!({ "count": q.len(), "quotes": q })),
         "get_portfolio" => match commands::fetch_quotes(stocks.clone()).await {
             Ok(q) => {
-                let rates = commands::fetch_rates_cached().await.unwrap_or(crate::models::ExchangeRates {
-                    usd_cny: 6.68, hkd_cny: 0.853, updated_at: String::new(),
-                });
+                let rates =
+                    commands::fetch_rates_cached()
+                        .await
+                        .unwrap_or(crate::models::ExchangeRates {
+                            usd_cny: 6.68,
+                            hkd_cny: 0.853,
+                            updated_at: String::new(),
+                        });
                 Ok(json!(commands::summarize(&q, &stocks, &rates)))
             }
             Err(e) => Err(e),
@@ -448,19 +738,44 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
         "get_rates" => crate::services::exchange::fetch_rates()
             .await
             .map(|r| json!(r)),
+        "get_etf_board" => crate::services::etf::fetch_board()
+            .await
+            .map(|b| json!(b)),
+        "get_stock_detail" => {
+            let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+            let market = args.get("market").and_then(|v| v.as_str());
+            if symbol.is_empty() {
+                Err("缺少 symbol 参数".into())
+            } else {
+                stock_detail(symbol, market, &state).await
+            }
+        }
         "get_chart" => {
             let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
             if symbol.is_empty() {
                 Err("缺少 symbol 参数".into())
             } else {
-                let market = stocks
-                    .iter()
-                    .find(|s| s.symbol == symbol)
-                    .map(|s| s.market)
-                    .unwrap_or(crate::models::Market::US);
-                commands::fetch_chart(symbol.to_string(), market)
-                    .await
-                    .map(|pts| json!({ "symbol": symbol, "points": pts }))
+                let explicit = args
+                    .get("market")
+                    .and_then(|v| v.as_str())
+                    .map(crate::models::Market::deserialize_market)
+                    .transpose();
+                match explicit {
+                    Err(e) => Err(e),
+                    Ok(explicit) => {
+                        let market = explicit
+                            .or_else(|| {
+                                stocks
+                                    .iter()
+                                    .find(|s| s.symbol == symbol)
+                                    .map(|s| s.market)
+                            })
+                            .unwrap_or_else(|| infer_market(symbol));
+                        commands::fetch_chart(symbol.to_string(), market)
+                            .await
+                            .map(|pts| json!({ "symbol": symbol, "market": market_str(market), "points": pts }))
+                    }
+                }
             }
         }
         "search_stocks" => {
@@ -474,12 +789,10 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
             let cost = args.get("cost").and_then(|v| v.as_f64());
             let shares = args.get("shares").and_then(|v| v.as_f64());
             match (symbol.is_empty(), cost, shares) {
-                (false, Some(c), Some(s)) => state
-                    .update_stock(symbol, c, s)
-                    .map(|_| {
-                        notify_portfolio_changed(app);
-                        json!({ "ok": true, "symbol": symbol, "cost": c, "shares": s })
-                    }),
+                (false, Some(c), Some(s)) => state.update_stock(symbol, c, s).map(|_| {
+                    notify_portfolio_changed(app);
+                    json!({ "ok": true, "symbol": symbol, "cost": c, "shares": s })
+                }),
                 _ => Err("需要 symbol / cost / shares".into()),
             }
         }
@@ -522,7 +835,10 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
         _ => Err(format!("未知工具: {}", name)),
     };
     match result {
-        Ok(v) => (false, serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+        Ok(v) => (
+            false,
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+        ),
         Err(e) => (true, e),
     }
 }

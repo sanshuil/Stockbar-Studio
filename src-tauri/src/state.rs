@@ -378,16 +378,16 @@ impl AppState {
         fs::create_dir_all(dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
         rotate_backups(&self.file_path)?;
 
-        let json = serde_json::to_string_pretty(stocks)
-            .map_err(|e| format!("序列化股票列表失败: {e}"))?;
+        let json =
+            serde_json::to_string_pretty(stocks).map_err(|e| format!("序列化股票列表失败: {e}"))?;
         let tmp_path = self.file_path.with_extension("json.tmp");
         let mut file = fs::File::create(&tmp_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
         file.write_all(json.as_bytes())
             .map_err(|e| format!("写入股票列表失败: {e}"))?;
-        file.sync_all().map_err(|e| format!("同步股票列表失败: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("同步股票列表失败: {e}"))?;
         drop(file);
-        fs::rename(&tmp_path, &self.file_path)
-            .map_err(|e| format!("替换股票列表文件失败: {e}"))?;
+        fs::rename(&tmp_path, &self.file_path).map_err(|e| format!("替换股票列表文件失败: {e}"))?;
         Ok(())
     }
 }
@@ -432,8 +432,7 @@ fn rotate_backups(path: &Path) -> Result<(), String> {
     for i in (1..MAX_BACKUPS).rev() {
         let src = backup_path(path, i);
         if src.exists() {
-            fs::rename(&src, backup_path(path, i + 1))
-                .map_err(|e| format!("轮换备份失败: {e}"))?;
+            fs::rename(&src, backup_path(path, i + 1)).map_err(|e| format!("轮换备份失败: {e}"))?;
         }
     }
     fs::copy(path, backup_path(path, 1)).map_err(|e| format!("创建备份失败: {e}"))?;

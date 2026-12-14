@@ -3,13 +3,13 @@
 use crate::models::{
     ChartPoint, EtfBoard, ExchangeRates, Market, PortfolioSummary, Quote, SearchResult, Stock,
 };
-use crate::services::{etf, exchange, sina, tencent, yahoo};
 use crate::services::search;
+use crate::services::{etf, exchange, sina, tencent, yahoo};
 use crate::state::AppState;
-use tauri::{Size, Window};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tauri::State;
+use tauri::{Size, Window};
 
 #[tauri::command]
 pub fn list_stocks(state: State<'_, AppState>) -> Vec<Stock> {
@@ -177,9 +177,14 @@ pub fn summarize(quotes: &[Quote], stocks: &[Stock], rates: &ExchangeRates) -> P
             continue;
         };
         // 日盈亏必须保留涨跌符号：昨收 = 现价 /(1+涨跌幅)，当日变动 = 现价 - 昨收
-        let day = quote.price * quote.change_percent / (100.0 + quote.change_percent) * stock.shares;
+        let day =
+            quote.price * quote.change_percent / (100.0 + quote.change_percent) * stock.shares;
         summary.day_pnl += to_cny(day, stock.market, rates);
-        summary.float_pnl += to_cny((quote.price - stock.cost) * stock.shares, stock.market, rates);
+        summary.float_pnl += to_cny(
+            (quote.price - stock.cost) * stock.shares,
+            stock.market,
+            rates,
+        );
         summary.market_value += to_cny(quote.price * stock.shares, stock.market, rates);
     }
     // 暂无现金账本，总资产按持仓市值计算。
@@ -189,11 +194,14 @@ pub fn summarize(quotes: &[Quote], stocks: &[Stock], rates: &ExchangeRates) -> P
 
 #[tauri::command]
 pub fn get_summary(quotes: Vec<Quote>, stocks: Vec<Stock>) -> PortfolioSummary {
-    let rates = last_rates().lock().map(|r| r.clone()).unwrap_or(ExchangeRates {
-        usd_cny: 6.68,
-        hkd_cny: 0.853,
-        updated_at: String::new(),
-    });
+    let rates = last_rates()
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or(ExchangeRates {
+            usd_cny: 6.68,
+            hkd_cny: 0.853,
+            updated_at: String::new(),
+        });
     summarize(&quotes, &stocks, &rates)
 }
 
@@ -318,9 +326,7 @@ fn hk_code(symbol: &str) -> String {
 
 fn us_ticker(symbol: &str) -> String {
     let value = symbol.trim().to_lowercase();
-    let raw = value
-        .trim_start_matches("us_")
-        .trim_start_matches("gb_");
+    let raw = value.trim_start_matches("us_").trim_start_matches("gb_");
     // 兼容历史带交易所后缀的美股代码（如 us_rklb.oq / us_tsla.oq），剥离后缀以匹配新浪 gb_xxx
     for suffix in [".oq", ".n", ".am", ".a", ".o", ".k", ".p", ".us"] {
         if let Some(base) = raw.strip_suffix(suffix) {

@@ -17,7 +17,9 @@ use std::sync::{Mutex, OnceLock};
 use tokio::task::JoinSet;
 
 const QUOTE_URL: &str = "https://qt.gtimg.cn/q=";
-const KLINE_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
+/// 新浪 5 分钟线：带真实成交金额，作为东方财富日线失效时的基准/进度数据源。
+const SINA_KLINE_URL: &str =
+    "https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_kline/CN_MarketDataService.getKLineData";
 /// 同时点进度曲线的标的：取池内最活跃的一只，A股交易时段全市场一致，单标的即可代表。
 const CURVE_SYMBOL: &str = "sh510300";
 /// A股交易时段（北京时间，分钟数）：09:30 开盘，15:00 收盘。
@@ -33,28 +35,116 @@ struct PoolItem {
 
 /// 观察池：宽基 ETF 为核心池，行业/跨境 ETF 仅作对照，不计入合计。
 const POOL: &[PoolItem] = &[
-    PoolItem { code: "sh510300", index_name: "沪深300", core: true },
-    PoolItem { code: "sh510330", index_name: "沪深300", core: true },
-    PoolItem { code: "sh510310", index_name: "沪深300", core: true },
-    PoolItem { code: "sz159919", index_name: "沪深300", core: true },
-    PoolItem { code: "sh510050", index_name: "上证50", core: true },
-    PoolItem { code: "sh510500", index_name: "中证500", core: true },
-    PoolItem { code: "sh512100", index_name: "中证1000", core: true },
-    PoolItem { code: "sz159845", index_name: "中证1000", core: true },
-    PoolItem { code: "sz159915", index_name: "创业板指", core: true },
-    PoolItem { code: "sh588000", index_name: "科创50", core: true },
-    PoolItem { code: "sh588080", index_name: "科创50", core: true },
-    PoolItem { code: "sh510180", index_name: "上证180", core: true },
-    PoolItem { code: "sz159901", index_name: "深证100", core: true },
-    PoolItem { code: "sh510880", index_name: "上证红利", core: true },
-    PoolItem { code: "sh512880", index_name: "中证全指证券", core: false },
-    PoolItem { code: "sh512480", index_name: "中证半导", core: false },
-    PoolItem { code: "sh512690", index_name: "中证酒", core: false },
-    PoolItem { code: "sh512400", index_name: "有色金属", core: false },
-    PoolItem { code: "sh513100", index_name: "纳斯达克100", core: false },
-    PoolItem { code: "sh513500", index_name: "标普500", core: false },
-    PoolItem { code: "sh512660", index_name: "中证军工", core: false },
-    PoolItem { code: "sh515050", index_name: "5G通信", core: false },
+    PoolItem {
+        code: "sh510300",
+        index_name: "沪深300",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510330",
+        index_name: "沪深300",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510310",
+        index_name: "沪深300",
+        core: true,
+    },
+    PoolItem {
+        code: "sz159919",
+        index_name: "沪深300",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510050",
+        index_name: "上证50",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510500",
+        index_name: "中证500",
+        core: true,
+    },
+    PoolItem {
+        code: "sh512100",
+        index_name: "中证1000",
+        core: true,
+    },
+    PoolItem {
+        code: "sz159845",
+        index_name: "中证1000",
+        core: true,
+    },
+    PoolItem {
+        code: "sz159915",
+        index_name: "创业板指",
+        core: true,
+    },
+    PoolItem {
+        code: "sh588000",
+        index_name: "科创50",
+        core: true,
+    },
+    PoolItem {
+        code: "sh588080",
+        index_name: "科创50",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510180",
+        index_name: "上证180",
+        core: true,
+    },
+    PoolItem {
+        code: "sz159901",
+        index_name: "深证100",
+        core: true,
+    },
+    PoolItem {
+        code: "sh510880",
+        index_name: "上证红利",
+        core: true,
+    },
+    PoolItem {
+        code: "sh512880",
+        index_name: "中证全指证券",
+        core: false,
+    },
+    PoolItem {
+        code: "sh512480",
+        index_name: "中证半导",
+        core: false,
+    },
+    PoolItem {
+        code: "sh512690",
+        index_name: "中证酒",
+        core: false,
+    },
+    PoolItem {
+        code: "sh512400",
+        index_name: "有色金属",
+        core: false,
+    },
+    PoolItem {
+        code: "sh513100",
+        index_name: "纳斯达克100",
+        core: false,
+    },
+    PoolItem {
+        code: "sh513500",
+        index_name: "标普500",
+        core: false,
+    },
+    PoolItem {
+        code: "sh512660",
+        index_name: "中证军工",
+        core: false,
+    },
+    PoolItem {
+        code: "sh515050",
+        index_name: "5G通信",
+        core: false,
+    },
 ];
 
 /// 单只标的的日线基准：同一交易日只构建一次。
@@ -107,11 +197,12 @@ pub async fn fetch_board() -> Result<EtfBoard, String> {
         Err(first) => {
             tracing::warn!("ETF 实时行情首次请求失败，重试: {first}");
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-            fetch_realtime(&codes).await.map_err(|second| format!("{first}；重试仍失败: {second}"))?
+            fetch_realtime(&codes)
+                .await
+                .map_err(|second| format!("{first}；重试仍失败: {second}"))?
         }
     };
     // 基准或进度曲线失败时看板仍可用，只是不给放量倍数与结论。
-    let curve = curve;
     let baselines = baselines.unwrap_or_default();
 
     let minutes = now.hour() * 60 + now.minute();
@@ -175,7 +266,11 @@ pub async fn fetch_board() -> Result<EtfBoard, String> {
         (!values.is_empty()).then(|| values.iter().sum())
     };
     let weighted_change = (amount > 0.0).then(|| {
-        core_rows.iter().map(|r| r.amount * r.change_percent).sum::<f64>() / amount
+        core_rows
+            .iter()
+            .map(|r| r.amount * r.change_percent)
+            .sum::<f64>()
+            / amount
     });
 
     Ok(EtfBoard {
@@ -208,7 +303,9 @@ fn progress_at(curve: Option<&CurveEntry>, now: DateTime<FixedOffset>) -> f64 {
         return found.clamp(0.0, 1.0);
     }
     let minutes = now.hour() * 60 + now.minute();
-    let elapsed = minutes.saturating_sub(OPEN_MINUTES).min(CLOSE_MINUTES - OPEN_MINUTES) as f64;
+    let elapsed = minutes
+        .saturating_sub(OPEN_MINUTES)
+        .min(CLOSE_MINUTES - OPEN_MINUTES) as f64;
     (elapsed / (CLOSE_MINUTES - OPEN_MINUTES) as f64).clamp(0.0, 1.0)
 }
 
@@ -325,46 +422,48 @@ async fn baselines(today: &str) -> Result<HashMap<String, BaselineEntry>, String
     Ok(result)
 }
 
-/// 东方财富 secid：沪市 `1.510300`，深市 `0.159915`。
-fn secid(code: &str) -> String {
-    let market = if code.starts_with("sh") { 1 } else { 0 };
-    format!("{market}.{}", &code[2..])
-}
-
-async fn fetch_kline(code: &str, klt: u32, lmt: u32) -> Result<Vec<(String, f64)>, String> {
-    let url = format!(
-        "{KLINE_URL}?secid={}&fields1=f1,f2,f3&fields2=f51,f57&klt={klt}&fqt=0&end=20500101&lmt={lmt}",
-        secid(code)
-    );
+/// 新浪 5 分钟 K 线：返回 (完整时间, 每根成交额元)。
+/// JSONP 形如 `var _kline([...]);`，这里只取括号内 JSON 数组。
+async fn fetch_sina_bars(code: &str, lmt: u32) -> Result<Vec<(String, f64)>, String> {
+    let url = format!("{SINA_KLINE_URL}?symbol={code}&scale=5&ma=no&datalen={lmt}");
     let bytes = http_client()?
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("东方财富 K 线请求失败: {e}"))?
+        .map_err(|e| format!("新浪 K 线请求失败: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("东方财富 K 线返回异常状态: {e}"))?
+        .map_err(|e| format!("新浪 K 线返回异常状态: {e}"))?
         .bytes()
         .await
-        .map_err(|e| format!("读取东方财富 K 线失败: {e}"))?;
-    if bytes.is_empty() {
-        return Err("东方财富 K 线返回空响应（接口限流）".to_string());
+        .map_err(|e| format!("读取新浪 K 线失败: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (Some(start), Some(end)) = (text.find('('), text.rfind(')')) else {
+        return Err("新浪 K 线不是预期的 JSONP 格式".to_string());
+    };
+    if start >= end {
+        return Err("新浪 K 线 JSONP 内容为空".to_string());
     }
-    let json: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析东方财富 K 线失败: {e}"))?;
-    let klines = json
-        .pointer("/data/klines")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "东方财富 K 线没有数据".to_string())?;
+    let json: Value = serde_json::from_str(&text[start + 1..end])
+        .map_err(|e| format!("解析新浪 K 线失败: {e}"))?;
+    let array = json
+        .as_array()
+        .ok_or_else(|| "新浪 K 线没有数据".to_string())?;
     let mut rows = Vec::new();
-    for row in klines {
-        let Some(raw) = row.as_str() else {
+    for row in array {
+        let Some(day) = row.get("day").and_then(Value::as_str) else {
             continue;
         };
-        if let Some((stamp, value)) = raw.split_once(',') {
-            if let Ok(value) = value.trim().parse::<f64>() {
-                rows.push((stamp.trim().to_string(), value));
-            }
-        }
+        let Some(amount) = row
+            .get("amount")
+            .and_then(Value::as_str)
+            .and_then(|v| v.parse::<f64>().ok())
+        else {
+            continue;
+        };
+        rows.push((day.to_string(), amount));
+    }
+    if rows.is_empty() {
+        return Err("新浪 K 线没有有效成交金额".to_string());
     }
     Ok(rows)
 }
@@ -386,13 +485,17 @@ async fn fetch_baseline_retry(code: &str, today: &str) -> Result<BaselineEntry, 
 
 /// 单只标的：今日之前的 20 日均额与近 30 日成交额序列。
 async fn fetch_baseline(code: &str, today: &str) -> Result<BaselineEntry, String> {
-    // 多取一天，保证剔除今日后仍有完整的 30 个交易日。
-    let rows = fetch_kline(code, 101, 31).await?;
-    let history: Vec<f64> = rows
-        .into_iter()
-        .filter(|(date, _)| date != today)
-        .map(|(_, amount)| amount)
-        .collect();
+    // 1500 根 5 分钟线约覆盖 32 个交易日；按日聚合成真实日成交额。
+    let rows = fetch_sina_bars(code, 1500).await?;
+    let mut by_day: BTreeMap<String, f64> = BTreeMap::new();
+    for (stamp, amount) in rows {
+        let date = stamp.get(..10).unwrap_or("");
+        if date == today || date.is_empty() {
+            continue;
+        }
+        *by_day.entry(date.to_string()).or_default() += amount;
+    }
+    let history: Vec<f64> = by_day.into_values().collect();
     if history.len() < 20 {
         return Err(format!("{code} 历史成交额不足 20 个交易日"));
     }
@@ -414,17 +517,19 @@ async fn progress_curve(today: &str) -> Option<CurveEntry> {
             }
         }
     }
-    // 20 个交易日 × 48 根 + 当日最多 48 根。
-    let rows = fetch_kline(CURVE_SYMBOL, 5, 1010).await.ok()?;
+    // 20 个交易日 × 48 根 + 当日最多 48 根；新浪 5 分钟成交额。
+    let rows = fetch_sina_bars(CURVE_SYMBOL, 1200).await.ok()?;
     let mut days: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
     for (stamp, amount) in rows {
         let Some((date, time)) = stamp.split_once(' ') else {
             continue;
         };
-        if date == today {
+        if date == today || time.len() < 5 {
             continue;
         }
-        days.entry(date.to_string()).or_default().push((time.to_string(), amount));
+        days.entry(date.to_string())
+            .or_default()
+            .push((time[..5].to_string(), amount));
     }
     let mut recent: Vec<&Vec<(String, f64)>> = days.values().collect();
     recent.reverse();
@@ -455,7 +560,10 @@ async fn progress_curve(today: &str) -> Option<CurveEntry> {
     if points.is_empty() {
         return None;
     }
-    let entry = CurveEntry { date: today.to_string(), points };
+    let entry = CurveEntry {
+        date: today.to_string(),
+        points,
+    };
     if let Ok(mut cache) = curve_cache().lock() {
         *cache = Some(entry.clone());
     }

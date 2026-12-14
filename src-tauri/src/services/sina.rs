@@ -37,11 +37,7 @@ fn parse_quotes(text: &str) -> Vec<Quote> {
         let Some(code) = head.strip_prefix("var hq_str_") else {
             continue;
         };
-        let payload = body
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .trim_matches('"');
+        let payload = body.trim().trim_end_matches(';').trim().trim_matches('"');
         if payload.is_empty() {
             continue;
         }
@@ -110,25 +106,28 @@ fn parse_us_quote(code: &str, fields: &[&str]) -> Option<Quote> {
     let ext_time_raw = fields.get(24).map(|s| s.trim()).unwrap_or("");
     let reg_time_raw = fields.get(25).map(|s| s.trim()).unwrap_or("");
 
-    let (session, session_price, session_change) = match (ext_price, ext_change, parse_us_et_stamp(ext_time_raw)) {
-        (Some(ep), Some(ec), Some(ext_stamp)) => {
-            // 仅当盘外时间戳不早于常规盘时间戳，才说明当前处于盘前/盘后/夜盘活跃态
-            let is_fresher_than_regular = parse_us_et_stamp(reg_time_raw)
-                .map(|reg_stamp| compare_et_stamp(ext_stamp, reg_stamp) != std::cmp::Ordering::Less)
-                .unwrap_or(true);
-            if is_fresher_than_regular {
-                let label = classify_us_extended_session(ext_stamp.2);
-                (
-                    format!("{} {:.2} {:+.2}%", label, ep, ec),
-                    Some(ep),
-                    Some(ec),
-                )
-            } else {
-                (String::new(), None, None)
+    let (session, session_price, session_change) =
+        match (ext_price, ext_change, parse_us_et_stamp(ext_time_raw)) {
+            (Some(ep), Some(ec), Some(ext_stamp)) => {
+                // 仅当盘外时间戳不早于常规盘时间戳，才说明当前处于盘前/盘后/夜盘活跃态
+                let is_fresher_than_regular = parse_us_et_stamp(reg_time_raw)
+                    .map(|reg_stamp| {
+                        compare_et_stamp(ext_stamp, reg_stamp) != std::cmp::Ordering::Less
+                    })
+                    .unwrap_or(true);
+                if is_fresher_than_regular {
+                    let label = classify_us_extended_session(ext_stamp.2);
+                    (
+                        format!("{} {:.2} {:+.2}%", label, ep, ec),
+                        Some(ep),
+                        Some(ec),
+                    )
+                } else {
+                    (String::new(), None, None)
+                }
             }
-        }
-        _ => (String::new(), None, None),
-    };
+            _ => (String::new(), None, None),
+        };
 
     let updated_at = fields
         .get(3)
@@ -216,7 +215,5 @@ fn classify_us_extended_session(minute_of_day: u32) -> &'static str {
 }
 
 fn now_string() -> String {
-    chrono::Local::now()
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }

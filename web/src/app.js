@@ -53,6 +53,10 @@ const api = {
     if (!isTauri) return null;
     return tauriInvoke('update_stock', { symbol, cost, shares });
   },
+  async removeStock(symbol) {
+    if (!isTauri) return null;
+    return tauriInvoke('remove_stock', { symbol });
+  },
   async fetchRates() {
     if (!isTauri) return null;
     return tauriInvoke('fetch_rates');
@@ -152,6 +156,46 @@ const MARKET_CURRENCY = { cn: '¥', hk: 'HK$', us: '$' };
 // 默认汇率（后端拉取前用此兜底，实测值 2026-12-11）
 const DEFAULT_RATES = { usd_cny: 6.68, hkd_cny: 0.853, updated_at: '' };
 
+// ---------- 提醒：配置与规则（一并持久化到 localStorage） ----------
+const ALERT_STORAGE_KEY = 'sb-alert-config';
+const ALERT_DAILY_LIMIT = 20;
+const DEFAULT_ALERT_CONFIG = {
+  enabled: true,      // 总开关
+  stock: true,        // 个股涨跌幅
+  etfWork: true,      // 国家队上班
+  etfOff: false,      // 国家队没上班
+  etfUnclear: false,  // 看不清
+  etfDump: true,      // 放量出货
+  sound: false,       // 声音（预留，通知参数保持 title/body）
+};
+
+function loadAlertData() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ALERT_STORAGE_KEY) || 'null');
+    const rawConfig = saved && typeof saved === 'object' ? (saved.config || saved) : {};
+    const config = { ...DEFAULT_ALERT_CONFIG };
+    Object.keys(DEFAULT_ALERT_CONFIG).forEach(k => {
+      if (typeof rawConfig[k] === 'boolean') config[k] = rawConfig[k];
+    });
+    const rules = Array.isArray(saved?.rules) ? saved.rules : [];
+    return {
+      config,
+      rules: rules.filter(r => r && r.symbol).map((r, i) => ({
+        id: r.id || `rule-${Date.now()}-${i}`,
+        symbol: String(r.symbol),
+        direction: ['any', 'up', 'down'].includes(r.direction) ? r.direction : 'any',
+        threshold: Number(r.threshold) > 0 ? Number(r.threshold) : 3,
+        mode: r.mode === 'repeat' ? 'repeat' : 'once',
+        cooldown: Number.isFinite(Number(r.cooldown)) ? Math.max(0, Number(r.cooldown)) : 30,
+        enabled: r.enabled !== false,
+      })),
+    };
+  } catch (e) {
+    return { config: { ...DEFAULT_ALERT_CONFIG }, rules: [] };
+  }
+}
+const alertData = loadAlertData();
+
 const state = {
   stocks: [...MOCK_STOCKS],
   filter: 'all',
@@ -166,6 +210,16 @@ const state = {
   viewMode: localStorage.getItem('sb-view') || 'compact', // 默认简洁：菜单栏点开就是快速瞄一眼；detail = 详细工作台
   chartStats: null, // 当前个股真实分时统计：今开/最高/最低/均价/昨收/振幅
   chartPts: [],     // 当前个股分时点（用于分享卡片内嵌走势图）
+  alertConfig: alertData.config,
+  alertRules: alertData.rules,
+};
+
+// 提醒运行时状态只在本次会话内保留（跨天自然重新装填）
+const alertRuntime = {
+  rules: new Map(), // rule.id -> { armed, lastFiredAt, lastFiredDate }
+  daily: { date: '', count: 0 },
+  lastNotice: { key: '', at: 0 },
+  etf: { date: '', streakTitle: null, streak: 0, lastTitle: null },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -279,6 +333,11 @@ function renderList() {
       const s = state.stocks.find(x => x.symbol === row.dataset.symbol);
       if (s) openChart(s);
     });
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const s = state.stocks.find(x => x.symbol === row.dataset.symbol);
+      if (s) openStockContextMenu(s, e.clientX, e.clientY);
+    });
   });
   $$('.edit-pos-btn').forEach(btn => btn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -290,8 +349,20 @@ function renderList() {
 
 // ---------- 汇总计算（统一换算成人民币，跨市场才可相加） ----------
 function renderSummary() {
+  // 口径跟随市场页签：全部 / A股 / 港股 / 美股；ETF 页签隐藏持仓区（见 syncEtfView）
+  const scope = ['all', 'cn', 'hk', 'us'].includes(state.filter) ? state.filter : 'all';
+  const scopeStocks = scope === 'all'
+    ? state.stocks
+    : state.stocks.filter(s => s.market === scope);
+  const scopeLabels = { all: '全部', cn: 'A股', hk: '港股', us: '美股', etf: 'ETF' };
+  const scopeLabel = scopeLabels[state.filter] || '全部';
+  const scopeLabelEl = $('#summaryScopeLabel');
+  if (scopeLabelEl) scopeLabelEl.textContent = `持仓总览 · ${scopeLabel}`;
+  const detailLabelEl = $('#detailScopeLabel');
+  if (detailLabelEl) detailLabelEl.textContent = `持仓总览 · ${scopeLabel}`;
+
   let day = 0, float = 0, mv = 0;
-  state.stocks.forEach(s => {
+  scopeStocks.forEach(s => {
     if (s.cost && s.shares) {
       // 先把本币金额换算成人民币，再跨市场汇总
       day += toCNY(s.price * s.change / (100 + s.change) * s.shares, s.market);
@@ -301,7 +372,7 @@ function renderSummary() {
   });
   // 比例口径：今日涨跌率 = 日盈亏 / 昨收市值；总收益率 = 浮盈 / 成本市值
   let prevMv = 0, costMv = 0;
-  state.stocks.forEach(s => {
+  scopeStocks.forEach(s => {
     if (s.cost && s.shares) {
       const prev = s.price / (1 + s.change / 100);
       prevMv += toCNY(prev * s.shares, s.market);
@@ -362,7 +433,7 @@ function renderSummary() {
 
   // 市场分布（按市值占比）
   const mvByMarket = { cn: 0, hk: 0, us: 0 };
-  state.stocks.forEach(s => { if (s.cost && s.shares) mvByMarket[s.market] += toCNY(s.price * s.shares, s.market); });
+  scopeStocks.forEach(s => { if (s.cost && s.shares) mvByMarket[s.market] += toCNY(s.price * s.shares, s.market); });
   const distEl = $('#marketDist');
   if (distEl) {
     const sum = mvByMarket.cn + mvByMarket.hk + mvByMarket.us || 1;
@@ -375,7 +446,7 @@ function renderSummary() {
   // 盈亏贡献 Top3（按浮盈排序）
   const rankEl = $('#pnlRank');
   if (rankEl) {
-    const ranked = state.stocks
+    const ranked = scopeStocks
       .filter(s => s.cost && s.shares)
       .map(s => ({ name: s.name, pnl: toCNY((s.price - s.cost) * s.shares, s.market) }))
       .sort((a, b) => b.pnl - a.pnl)
@@ -418,22 +489,44 @@ function genChartData(seed, up) {
   return pts;
 }
 
+// 分时数据短缓存：同一只股票反复打开 K 线不再每次都请求后端（真实/演示数据都按 symbol+market 缓存）
+const CHART_CACHE_TTL = 60 * 1000;
+const chartCache = new Map();
+function chartCacheKey(s) { return `${s.symbol}|${s.market}`; }
+function getCachedChart(s) {
+  const hit = chartCache.get(chartCacheKey(s));
+  if (hit && Date.now() - hit.ts < CHART_CACHE_TTL) return hit;
+  return null;
+}
+function putCachedChart(s, pts, isDemo) {
+  chartCache.set(chartCacheKey(s), { ts: Date.now(), pts, isDemo });
+}
+// 主题切换 / 窗口缩放：复用已缓存的同一份分时点，不重新拉取
+function redrawChartFromCache(s) {
+  const modal = $('#chartModal');
+  if (!s || !modal || !modal.classList.contains('open')) return;
+  const hit = getCachedChart(s);
+  const pts = hit ? hit.pts : (state.chartStock === s ? state.chartPts : null);
+  if (pts && pts.length) drawChart(pts, s.change >= 0, s.market);
+}
+
 // K 线弹层头部：盘前/盘后/夜盘有价时优先显示盘外价与涨跌，并标注当前时段
 function updateChartHeader(s) {
   if (!s) return;
   $('#chartTitle').innerHTML = `${s.name} <span class="chart-code">${s.symbol}</span>`;
-  const inExtended = !!(s.session_price && s.session_change !== null && s.session_change !== undefined);
+  const hasPrice = Number.isFinite(s.price) && s.price > 0;
+  const inExtended = hasPrice && !!(s.session_price && s.session_change !== null && s.session_change !== undefined);
   const price = inExtended ? s.session_price : s.price;
   const chg = inExtended ? s.session_change : s.change;
   const priceEl = $('#chartPrice'), changeEl = $('#chartChange');
   if (priceEl) {
-    priceEl.textContent = fmtPrice(price);
+    priceEl.textContent = hasPrice ? fmtPrice(price) : '加载中…';
     priceEl.className = 'chart-price ' + (inExtended ? pnlClass(chg) : '');
     priceEl.dataset.amount = '';
   }
   if (changeEl) {
-    changeEl.textContent = fmtChange(chg);
-    changeEl.className = 'chart-change ' + pnlClass(chg);
+    changeEl.textContent = hasPrice ? fmtChange(chg) : '—';
+    changeEl.className = 'chart-change ' + (hasPrice ? pnlClass(chg) : '');
   }
   const badge = $('#chartExtBadge');
   if (badge) {
@@ -453,31 +546,76 @@ function updateChartHeader(s) {
       ? '夜盘 21:00–04:00 · 盘前 04:00–09:30 · 盘中 09:30–16:00 · 盘后 16:00–20:00 · 休市 20:00–21:00 (ET，23/5)'
       : (s.market === 'cn' ? '交易时段 · 09:30 – 15:00' : '交易时段 · 09:30 – 16:00');
   }
+  // 临时搜索预览（未加自选）：右上角显示「+ 自选」、隐藏提醒铃铛；已自选反之
+  const inWatchlist = state.stocks.some(x => x.symbol === s.symbol);
+  $('#chartAddBtn')?.toggleAttribute('hidden', inWatchlist);
+  $('#chartAlertBtn')?.toggleAttribute('hidden', !inWatchlist);
+  updateChartAlertBtn(s);
 }
 
 async function openChart(s) {
   state.chartStock = s;
+  state.chartPts = [];
+  state.chartStats = null;
   openModal('chartModal');
   updateChartHeader(s);
   applyPrivacy();
 
-  // 优先拉取后端真实分时数据；Web 预览或接口失败时使用演示数据
-  let pts = null;
-  try {
-    const real = await api.fetchChart(s.symbol, s.market);
-    if (real && real.length) {
-      pts = real.map(p => ({ price: p.price, avg: p.avg_price, time: p.time }));
+  // 临时搜索预览的股票尚未加入自选：并行拉取一次实时行情，不写入自选列表
+  const needQuote = !!(s._preview && (!s.price || Date.now() - (s._quoteTs || 0) > 15000));
+  const quotePromise = needQuote
+    ? api.fetchQuotes([s]).catch(() => null)
+    : Promise.resolve(null);
+
+  // 60 秒内重复点开同一只股票直接复用缓存，只有缓存缺失/过期才拉取真实分时；
+  // Web 预览或接口失败时仍回退到原有演示数据，并同样进缓存避免重复生成。
+  const cached = getCachedChart(s);
+  const chartPromise = cached
+    ? Promise.resolve({ pts: cached.pts, isDemo: cached.isDemo, fromCache: true })
+    : api.fetchChart(s.symbol, s.market)
+        .then(real => (real && real.length)
+          ? { pts: real.map(p => ({ price: p.price, avg: p.avg_price, time: p.time })), isDemo: false, fromCache: false }
+          : null)
+        .catch(() => null);
+
+  const [quotesRes, chartRes] = await Promise.all([quotePromise, chartPromise]);
+
+  // 合并临时预览拉回的实时行情
+  if (needQuote) {
+    const q = Array.isArray(quotesRes) ? (quotesRes.find(x => x.symbol === s.symbol) || quotesRes[0]) : null;
+    if (q && q.price > 0) {
+      s.price = q.price;
+      s.change = q.change_percent;
+      if (q.name && q.name.trim()) s.name = q.name.trim();
+      s.session = q.session || '';
+      s.session_price = q.session_price ?? null;
+      s.session_change = q.session_change ?? null;
+      s._quoteTs = Date.now();
+      const idx = quotesCache.findIndex(x => x.symbol === q.symbol);
+      if (idx >= 0) quotesCache[idx] = q; else quotesCache.push(q);
+    } else if (!s.price) {
+      // Web 预览或接口无报价时回退演示价，保证预览与分享正常呈现
+      const seed = s.symbol.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      s.price = 20 + (seed % 180) + ((seed * 17) % 100) / 100;
+      s.change = (((seed * 31) % 900) - 420) / 100;
+      s._quoteTs = Date.now();
     }
-  } catch (e) { /* 回退到演示数据 */ }
-  let isDemo = false;
-  if (!pts) {
-    isDemo = isTauri;
-    pts = genChartData(s.symbol.length * 13, s.change >= 0);
   }
 
+  let pts = chartRes ? chartRes.pts : null;
+  let isDemo = chartRes ? chartRes.isDemo : false;
+  if (!pts) {
+    isDemo = isTauri;
+    pts = genChartData(s.symbol.length * 13, (s.change || 0) >= 0);
+  }
+  if (!chartRes || !chartRes.fromCache) {
+    putCachedChart(s, pts, isDemo);
+  }
+
+  // 弹层已关闭或已切到别的股票，避免无效绘制覆盖当前图表
+  if (state.chartStock !== s || !$('#chartModal').classList.contains('open')) return;
+  if (needQuote) updateChartHeader(s);
   state.chartPts = pts;
-  // 弹层可能已被关闭，避免无效绘制
-  if (!$('#chartModal').classList.contains('open')) return;
   const effChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
   drawChart(pts, effChange >= 0, s.market);
 
@@ -625,10 +763,20 @@ $('#chartCanvas')?.addEventListener('mouseleave', () => {
 
 // ---------- 弹层 ----------
 function openModal(id) { $('#' + id).classList.add('open'); }
-function closeModal(id) { $('#' + id).classList.remove('open'); }
+function closeModal(id) {
+  $('#' + id).classList.remove('open');
+  if (id === 'positionModal') resetPositionRemoveConfirm();
+}
 $$('[data-close]').forEach(btn => btn.addEventListener('click', () => closeModal(btn.dataset.close)));
 $$('.modal-backdrop').forEach(bg => bg.addEventListener('click', (e) => { if (e.target === bg) closeModal(bg.id); }));
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.modal-backdrop.open').forEach(m => closeModal(m.id)); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if ($('#stockContextMenu')?.classList.contains('open')) {
+    closeStockContextMenu();
+    return;
+  }
+  $$('.modal-backdrop.open').forEach(m => closeModal(m.id));
+});
 
 // 设置按钮
 function openSettingsModal() {
@@ -640,6 +788,140 @@ function openSettingsModal() {
 $('#settingsBtn')?.addEventListener('click', openSettingsModal);
 $('#settingsBtn2')?.addEventListener('click', openSettingsModal);
 
+// ---------- 提醒：设置开关与个股规则管理 ----------
+const ALERT_SWITCH_BINDINGS = [
+  ['alertMasterSwitch', 'enabled'],
+  ['alertStockSwitch', 'stock'],
+  ['alertEtfWorkSwitch', 'etfWork'],
+  ['alertEtfOffSwitch', 'etfOff'],
+  ['alertEtfUnclearSwitch', 'etfUnclear'],
+  ['alertEtfDumpSwitch', 'etfDump'],
+  ['alertSoundSwitch', 'sound'],
+];
+function updateChartAlertBtn(s = state.chartStock) {
+  const btn = $('#chartAlertBtn');
+  if (!btn) return;
+  const active = !!(s && state.alertConfig.enabled && state.alertConfig.stock
+    && state.alertRules.some(r => r.symbol === s.symbol && r.enabled));
+  btn.classList.toggle('has-alert', active);
+}
+function updateAlertRuleCount() {
+  const el = $('#alertRuleCount');
+  if (!el) return;
+  const paused = state.alertRules.filter(r => !r.enabled).length;
+  el.textContent = `${state.alertRules.length} 条规则` + (paused ? ` · ${paused} 条已暂停` : '');
+  updateChartAlertBtn();
+}
+function syncAlertSubMute() {
+  const off = !state.alertConfig.enabled;
+  $$('[data-alert-sub]').forEach(row => row.classList.toggle('is-muted', off));
+}
+function syncAlertSwitchUI() {
+  ALERT_SWITCH_BINDINGS.forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    if (el) el.checked = !!state.alertConfig[key];
+  });
+  syncAlertSubMute();
+  updateAlertRuleCount();
+}
+ALERT_SWITCH_BINDINGS.forEach(([id, key]) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('change', () => {
+    state.alertConfig[key] = el.checked;
+    persistAlerts();
+    syncAlertSubMute();
+    updateChartAlertBtn();
+    toast(`提醒设置已保存 · ${el.checked ? '已开启' : '已关闭'}`);
+  });
+});
+
+function renderAlertRules(preferredSymbol) {
+  const box = $('#alertRules');
+  if (!box) return;
+  box.innerHTML = state.alertRules.length
+    ? state.alertRules.map(rule => {
+      const s = state.stocks.find(x => x.symbol === rule.symbol);
+      const dir = { any: '任一方向', up: '上涨', down: '下跌' }[rule.direction] || '任一方向';
+      const mode = rule.mode === 'once' ? '单次 · 每天一次' : `重复 · 冷却 ${rule.cooldown} 分钟`;
+      return `<div class="alert-rule">
+        <div class="alert-rule-info">
+          <strong>${s ? s.name : rule.symbol}<span class="alert-code">${rule.symbol}</span></strong>
+          <span>${dir} ≥ ${rule.threshold}% · ${mode}</span>
+        </div>
+        <label class="switch" title="启用 / 暂停"><input type="checkbox" data-toggle-rule="${rule.id}" ${rule.enabled ? 'checked' : ''}><span class="slider"></span></label>
+        <button class="alert-del" data-del-rule="${rule.id}" type="button" title="删除规则" aria-label="删除规则">&times;</button>
+      </div>`;
+    }).join('')
+    : '<div class="alert-empty">还没有个股提醒规则，在下方添加一条吧</div>';
+  updateAlertRuleCount();
+  const sel = $('#alertSymbolSelect');
+  if (sel) {
+    sel.innerHTML = state.stocks.map(s =>
+      `<option value="${s.symbol}" ${s.symbol === preferredSymbol ? 'selected' : ''}>${s.name} (${s.symbol})</option>`
+    ).join('');
+  }
+}
+function openAlertModal(symbol) {
+  const preferred = symbol || state.chartStock?.symbol || state.stocks[0]?.symbol || '';
+  if ($('#alertThresholdInput')) $('#alertThresholdInput').value = '3';
+  if ($('#alertCooldownInput')) $('#alertCooldownInput').value = '30';
+  $$('#alertDirectionSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === 'any'));
+  $$('#alertModeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === 'once'));
+  renderAlertRules(preferred);
+  openModal('alertModal');
+}
+$('#manageAlertsBtn')?.addEventListener('click', () => openAlertModal());
+$('#chartAlertBtn')?.addEventListener('click', () => openAlertModal(state.chartStock?.symbol));
+
+['alertDirectionSeg', 'alertModeSeg'].forEach(id => {
+  $$(`#${id} .seg`).forEach(seg => seg.addEventListener('click', () => {
+    $$(`#${id} .seg`).forEach(s => s.classList.remove('active'));
+    seg.classList.add('active');
+  }));
+});
+$('#alertAddBtn')?.addEventListener('click', () => {
+  const symbol = $('#alertSymbolSelect')?.value;
+  if (!symbol) { toast('请先添加自选股，再设置提醒'); return; }
+  const threshold = parseFloat($('#alertThresholdInput')?.value);
+  const cooldown = parseFloat($('#alertCooldownInput')?.value);
+  if (!isFinite(threshold) || threshold <= 0) { toast('请输入有效的涨跌幅阈值'); return; }
+  if (!isFinite(cooldown) || cooldown < 0) { toast('请输入有效的冷却分钟数'); return; }
+  const rule = {
+    id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    symbol,
+    direction: $('#alertDirectionSeg .seg.active')?.dataset.value || 'any',
+    threshold,
+    mode: $('#alertModeSeg .seg.active')?.dataset.value || 'once',
+    cooldown,
+    enabled: true,
+  };
+  state.alertRules.push(rule);
+  persistAlerts();
+  renderAlertRules(symbol);
+  toast(`提醒规则已保存 · 共 ${state.alertRules.length} 条`);
+});
+$('#alertRules')?.addEventListener('change', e => {
+  const id = e.target.dataset.toggleRule;
+  if (!id) return;
+  const rule = state.alertRules.find(r => r.id === id);
+  if (!rule) return;
+  rule.enabled = e.target.checked;
+  persistAlerts();
+  updateAlertRuleCount();
+  toast(rule.enabled ? '该提醒规则已开启' : '该提醒规则已暂停');
+});
+$('#alertRules')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-del-rule]');
+  if (!btn) return;
+  const id = btn.dataset.delRule;
+  state.alertRules = state.alertRules.filter(r => r.id !== id);
+  alertRuntime.rules.delete(id);
+  persistAlerts();
+  renderAlertRules();
+  toast('提醒规则已删除');
+});
+
 // 主题切换
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
@@ -647,16 +929,8 @@ function applyTheme(t) {
 }
 $('#themeToggle')?.addEventListener('click', () => {
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-  // 重绘当前图表（如果有）：重新拉取真实分时，避免主题切换时退回假数据
-  const modal = $('#chartModal');
-  if (modal.classList.contains('open') && state.chartStock) {
-    const current = state.chartStock;
-    api.fetchChart(current.symbol, current.market).then(real => {
-      if (!real || !real.length || !modal.classList.contains('open')) return;
-      const pts = real.map(p => ({ price: p.price, avg: p.avg_price, time: p.time }));
-      drawChart(pts, current.change >= 0, current.market);
-    }).catch(() => {});
-  }
+  // 重绘当前图表（如果有）：直接用同一份分时缓存，主题切换不再触发请求
+  redrawChartFromCache(state.chartStock);
 });
 
 // 市场筛选
@@ -665,6 +939,7 @@ $$('.tab').forEach(tab => tab.addEventListener('click', () => {
   tab.classList.add('active');
   state.filter = tab.dataset.market;
   renderList();
+  renderSummary();
   syncEtfView();
 }));
 
@@ -692,8 +967,173 @@ function applyViewMode(mode, { resize = true } = {}) {
 }
 $('#viewModeBtn')?.addEventListener('click', () => {
   applyViewMode(state.viewMode === 'compact' ? 'detail' : 'compact');
-  toast(state.viewMode === 'compact' ? '已展开详细工作台' : '已切回简洁浮窗');
+  toast(state.viewMode === 'detail' ? '已展开详细工作台' : '已切回简洁浮窗');
 });
+
+// ---------- 提醒：评估与投递 ----------
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, ch => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
+}
+function stockEffChange(s) {
+  return (s && s.session_change !== null && s.session_change !== undefined)
+    ? Number(s.session_change)
+    : Number(s?.change);
+}
+function capturePrevChanges() {
+  return new Map(state.stocks.map(s => [s.symbol, stockEffChange(s)]));
+}
+function shouldPollEtfAlerts() {
+  if (!state.alertConfig.enabled) return false;
+  const anyOn = state.alertConfig.etfWork || state.alertConfig.etfOff
+    || state.alertConfig.etfUnclear || state.alertConfig.etfDump;
+  if (!anyOn) return false;
+  // 仅在 A 股交易窗口（北京时间周一至周五 09:25–15:05）后台轮询 ETF 动向，避免休市空跑
+  const bj = new Date(Date.now() + 8 * 3600 * 1000);
+  const day = bj.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const mins = bj.getUTCHours() * 60 + bj.getUTCMinutes();
+  return mins >= 9 * 60 + 25 && mins <= 15 * 60 + 5;
+}
+function localDateKey(d = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function persistAlerts() {
+  localStorage.setItem(ALERT_STORAGE_KEY, JSON.stringify({ config: state.alertConfig, rules: state.alertRules }));
+}
+
+// 桌面端窗口未聚焦时发系统通知；聚焦时用应用内 toast；Web 预览始终 toast。
+function alertSend(title, body) {
+  if (!state.alertConfig.enabled) return false;
+  const now = Date.now(), today = localDateKey();
+  if (alertRuntime.daily.date !== today) alertRuntime.daily = { date: today, count: 0 };
+  // 同一条内容短时间重复出现时合并，避免刷新抖动刷屏
+  const key = `${title}|${body}`;
+  if (alertRuntime.lastNotice.key === key && now - alertRuntime.lastNotice.at < 5000) return false;
+  if (alertRuntime.daily.count >= ALERT_DAILY_LIMIT) return false;
+  alertRuntime.daily.count += 1;
+  alertRuntime.lastNotice = { key, at: now };
+  const text = `${title} · ${body}`;
+  if (!isTauri || document.hasFocus()) {
+    toast(text);
+  } else {
+    try {
+      // tauri-plugin-notification v2 的 notify 命令参数名为 options（NotificationData）
+      const options = { title, body };
+      if (state.alertConfig.sound) options.sound = 'default';
+      const pending = tauriInvoke('plugin:notification|notify', { options });
+      if (pending && typeof pending.catch === 'function') pending.catch(() => toast(text));
+    } catch (e) { toast(text); }
+  }
+  return true;
+}
+
+// 个股涨跌幅：只在「本次新穿过阈值」时触发，不比较成本/股数/盈亏。
+function evaluateStockAlerts(prevChanges) {
+  if (!state.alertConfig.enabled || !state.alertConfig.stock || !state.alertRules.length) return;
+  const now = Date.now();
+  state.alertRules.forEach(rule => {
+    if (!rule.enabled) return;
+    const s = state.stocks.find(x => x.symbol === rule.symbol);
+    if (!s) return;
+    const cur = stockEffChange(s);
+    const had = prevChanges.get(rule.symbol);
+    const prev = had === undefined ? cur : Number(had);
+    if (!isFinite(cur) || !isFinite(prev)) return;
+    const th = Number(rule.threshold) || 3;
+    const hysteresis = Math.max(0.2 * th, 0.1);
+    const rt = alertRuntime.rules.get(rule.id) || { armed: true, lastFiredAt: 0, lastFiredDate: '' };
+    // 重复模式：按方向回落到阈值减回差以内才重新装填
+    if (rule.mode === 'repeat') {
+      const retreated = rule.direction === 'up'
+        ? cur <= th - hysteresis
+        : rule.direction === 'down'
+          ? cur >= -(th - hysteresis)
+          : Math.abs(cur) <= th - hysteresis;
+      if (retreated) rt.armed = true;
+    }
+    const crossed = rule.direction === 'up'
+      ? (prev < th && cur >= th)
+      : rule.direction === 'down'
+        ? (prev > -th && cur <= -th)
+        : (Math.abs(prev) < th && Math.abs(cur) >= th);
+    if (!crossed) { alertRuntime.rules.set(rule.id, rt); return; }
+    let fire = false;
+    if (rule.mode === 'once') {
+      fire = rt.lastFiredDate !== localDateKey(); // 单次：次日重新装填
+    } else {
+      fire = rt.armed && (!rt.lastFiredAt || now - rt.lastFiredAt >= rule.cooldown * 60000);
+    }
+    if (!fire) { alertRuntime.rules.set(rule.id, rt); return; }
+    const dirLabel = rule.direction === 'up' ? '上涨' : rule.direction === 'down' ? '下跌' : '涨跌';
+    const ok = alertSend(
+      `个股提醒 · ${s.name}`,
+      `${s.name}（${s.symbol}）今日${dirLabel} ${fmtChange(cur)}，触及 ${th}% 提醒线。`
+    );
+    if (ok) {
+      rt.lastFiredAt = now;
+      rt.lastFiredDate = localDateKey();
+      if (rule.mode === 'repeat') rt.armed = false;
+    }
+    alertRuntime.rules.set(rule.id, rt);
+  });
+}
+
+const ETF_TITLE_KEYS = {
+  '国家队上班': 'etfWork',
+  '国家队没上班': 'etfOff',
+  '看不清': 'etfUnclear',
+  '放量出货': 'etfDump',
+};
+
+// 盘前/收盘、缺少关键字段、日期不是今天的数据一律不触发提醒
+function etfDataReady(b) {
+  if (!b || b.state !== 'trading') return false;
+  const values = [b.ratio, b.net, b.weighted_change];
+  if (values.some(v => v === null || v === undefined || !isFinite(v))) return false;
+  if (b.date && b.date !== localDateKey()) return false;
+  // EtfBoard 提供北京时间 date + time，不含独立 updated_at；据此拒绝超过 15 分钟的旧快照。
+  if (b.date && b.time && /^\d{4}-\d{2}-\d{2}$/.test(b.date) && /^\d{2}:\d{2}$/.test(b.time)) {
+    const snapshotAt = new Date(`${b.date}T${b.time}:00+08:00`).getTime();
+    if (!isFinite(snapshotAt) || Date.now() - snapshotAt > 15 * 60 * 1000 || snapshotAt - Date.now() > 2 * 60 * 1000) return false;
+  }
+  if (b.updated_at) {
+    const t = new Date(b.updated_at).getTime();
+    if (isFinite(t) && Date.now() - t > 15 * 60 * 1000) return false;
+  }
+  return true;
+}
+
+// ETF：结论连续两次刷新一致，且从其他状态转入已开启的状态时才提醒
+function evaluateEtfAlert(b, verdict) {
+  const rt = alertRuntime.etf;
+  if (!etfDataReady(b)) {
+    rt.streakTitle = null;
+    rt.streak = 0;
+    return;
+  }
+  const today = localDateKey();
+  if (rt.date !== today) {
+    rt.date = today;
+    rt.streakTitle = null;
+    rt.streak = 0;
+    rt.lastTitle = null;
+  }
+  if (!state.alertConfig.enabled) return;
+  const title = verdict.title;
+  if (rt.streakTitle === title) rt.streak += 1;
+  else { rt.streakTitle = title; rt.streak = 1; }
+  const key = ETF_TITLE_KEYS[title];
+  if (key && state.alertConfig[key] && rt.streak >= 2 && rt.lastTitle !== title) {
+    const body = `${title}：放量 ${b.ratio.toFixed(2)}× · 主动净买入 ${fmtSgnYi(b.net, 1)} 亿`
+      + ` · 池内加权涨跌 ${fmtSgnPct(b.weighted_change)}。根据 ETF 放量与涨跌推断，仅供参考.`;
+    if (alertSend(`ETF 提醒 · ${title}`, body)) rt.lastTitle = title;
+  } else if (!key || !state.alertConfig[key]) {
+    rt.lastTitle = title;
+  }
+}
 
 // ---------- 行情刷新（Tauri 走真实数据源，Web 预览走 mock） ----------
 let lastRefreshSuccess = false;
@@ -701,6 +1141,8 @@ let lastRefreshSuccess = false;
 async function refreshQuotes({ silent = false, spinBtn = false } = {}) {
   if (spinBtn) $('#refreshBtn')?.classList.add('spin');
   refreshTime();
+  // 合入行情前记下旧涨跌幅，用于判断是否是「新穿过阈值」
+  const prevChanges = capturePrevChanges();
   try {
     const quotes = await api.fetchQuotes(state.stocks);
     if (quotes && quotes.length) {
@@ -717,13 +1159,16 @@ async function refreshQuotes({ silent = false, spinBtn = false } = {}) {
   } catch (e) {
     if (!silent) toast('刷新失败：' + (e?.message || e));
   }
+  // 行情合入完成后再评估个股提醒（Web 预览的模拟波动同样会评估）
+  evaluateStockAlerts(prevChanges);
   renderList(); renderSummary();
   // K 线弹层打开时同步头部盘外价/涨跌/更新时间，保证盘前盘后夜盘实时可见
   if ($('#chartModal')?.classList.contains('open') && state.chartStock) {
     updateChartHeader(state.chartStock);
   }
-  // ETF 页签打开时跟着刷新看板（节流，避免高频轮询）。
+  // ETF 页签打开时高频节流刷新；不在 ETF 页签但开启了国家队提醒时，交易时段低频轮询以触发通知。
   if (state.filter === 'etf') refreshEtf({ silent: true });
+  else if (shouldPollEtfAlerts()) refreshEtf({ silent: true, minInterval: 60 * 1000 });
   if (spinBtn) setTimeout(() => $('#refreshBtn')?.classList.remove('spin'), 800);
 }
 
@@ -739,7 +1184,13 @@ function syncEtfView() {
   const show = state.filter === 'etf';
   $('#etfView')?.toggleAttribute('hidden', !show);
   $('#stockList')?.toggleAttribute('hidden', show);
+  // ETF 看板不展示持仓总览与详细模式左侧持仓 widget
+  $('#summaryCard')?.toggleAttribute('hidden', show);
+  $('#detailSidebar')?.toggleAttribute('hidden', show);
+  // 详细模式下 ETF 看板占满整行，避免隐藏侧栏后仍留空列
+  $('#panel')?.classList.toggle('etf-mode', show);
   if (show) refreshEtf({ silent: true });
+  else refreshQuotes({ silent: true });
 }
 
 function fmtYi(v, dp = 1) {
@@ -766,10 +1217,10 @@ function buildEtfVerdict(b) {
     return { title: '数据缺失', klass: 'cool', reason: '基准未就绪，请稍后刷新。' };
   }
   let title, klass;
-  if (r >= 1.25 && net !== null && net <= -25) { title = '放量出货 · 这不是上班'; klass = 'hot'; }
-  else if (r >= 1.35 && net > 0) { title = '国家队上班了'; klass = 'hot'; }
-  else if (r >= 1.12 || net >= 10) { title = '有点动静，还看不清'; klass = 'mid'; }
-  else { title = '没看出上班迹象'; klass = 'cool'; }
+  if (r >= 1.25 && net !== null && net <= -25) { title = '放量出货'; klass = 'hot'; }
+  else if (r >= 1.35 && net > 0) { title = '国家队上班'; klass = 'hot'; }
+  else if (r >= 1.12 || net >= 10) { title = '看不清'; klass = 'mid'; }
+  else { title = '国家队没上班'; klass = 'cool'; }
   const netTxt = fmtSgnYi(b.net, 1);
   let reason;
   if (b.state !== 'trading') {
@@ -885,14 +1336,15 @@ function mockEtfBoard() {
   };
 }
 
-async function refreshEtf({ silent = false } = {}) {
+async function refreshEtf({ silent = false, minInterval = ETF_FETCH_INTERVAL } = {}) {
   // 节流：自动刷新定时器可能比看板自身的间隔更密。
-  if (silent && Date.now() - lastEtfFetch < ETF_FETCH_INTERVAL) return;
+  if (silent && Date.now() - lastEtfFetch < minInterval) return;
   lastEtfFetch = Date.now();
   try {
     const board = await api.getEtfBoard();
     etfBoard = board || mockEtfBoard();
     renderEtf(etfBoard);
+    evaluateEtfAlert(etfBoard, buildEtfVerdict(etfBoard));
     if (!silent) toast('ETF 看板已刷新');
   } catch (e) {
     const reason = $('#etfReason');
@@ -1056,12 +1508,15 @@ async function shareEtf() {
   }
   const b = etfBoard;
   const verdict = buildEtfVerdict(b);
-  const top = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 3)
-    .map(r => `${r.name} ${r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×'}`);
+  const top = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 5)
+    .map(r => `${r.name}：${fmtYi(r.amount)}亿 · ${r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×'} · ${fmtSgnPct(r.change_percent)}`);
+  const ratioTxt = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
+  const stateLabel = b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘';
   const lines = [
-    `【Stockbar Studio · 国家队动向 ${b.date} ${b.state === 'trading' ? '盘中' : '收盘'}】`,
-    verdict.title,
-    `核心池成交额 ${hideAmount(fmtYi(b.amount) + ' 亿')} · 为 20 日均额的 ${b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + ' 倍'} · 主动净买入 ${hideAmount(fmtSgnYi(b.net) + ' 亿')}`,
+    `【Stockbar Studio · 宽基 ETF ${b.date} ${stateLabel}】`,
+    `结论：${verdict.title}`,
+    `放量 ${ratioTxt} · 池内成交额 ${hideAmount(fmtYi(b.amount) + ' 亿')} · 基准 ${hideAmount(fmtYi(b.baseline) + ' 亿')}`,
+    `主动净买入 ${hideAmount(fmtSgnYi(b.net) + ' 亿')} · 加权涨跌 ${fmtSgnPct(b.weighted_change)}`,
     ...(top.length ? ['放量前列：' + top.join('、')] : []),
     '※ 量价推测，不构成对任何机构当日交易的确认',
   ];
@@ -1183,7 +1638,7 @@ function drawShareCard(kind) {
   ctx.strokeStyle = line; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(56, 106); ctx.lineTo(W - 56, 106); ctx.stroke();
 
-  let title = '', hero = '', heroColor = INK, heroSize = 48;
+  let title = '', subtitle = '', subnote = '', hero = '', heroColor = INK, heroSize = 48;
   let boxes = [], section = '', rows = [], trend = null;
 
   if (kind === 'portfolio') {
@@ -1255,20 +1710,30 @@ function drawShareCard(kind) {
   } else {
     if (!etfBoard) return;
     const b = etfBoard, verdict = buildEtfVerdict(b);
-    title = `国家队动向 · ${b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘'}`;
+    const ratioTxt = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
+    const stateLabel = b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘';
+    title = `国家队动向 · ${stateLabel}`;
+    // 分享卡第一视觉展示判断结论；放量倍数退为副标题，避免只看到数据却看不出结论
     hero = verdict.title;
     heroColor = verdict.klass === 'hot' ? '#ff8a65' : verdict.klass === 'mid' ? '#e8a33c' : INK;
-    heroSize = 42;
-    const ratioTxt = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
+    heroSize = 38;
+    subtitle = `放量 ${ratioTxt}`;
+    subnote = `同时点进度 ${(b.progress * 100).toFixed(1)}% · 主动净买入 ${hideAmount(fmtSgnYi(b.net) + ' 亿')}`;
     boxes = [
-      ['核心池成交额', hideAmount(fmtYi(b.amount) + ' 亿'), INK],
-      ['较20日均额', ratioTxt, ACCENT],
+      ['池内成交额', hideAmount(fmtYi(b.amount) + ' 亿'), INK],
+      ['同时点基准', hideAmount(fmtYi(b.baseline) + ' 亿'), ACCENT],
       ['主动净买入', hideAmount(fmtSgnYi(b.net) + ' 亿'), b.net > 0 ? UP : b.net < 0 ? DOWN : INK],
       ['加权涨跌', fmtSgnPct(b.weighted_change), (b.weighted_change || 0) >= 0 ? UP : DOWN],
     ];
-    section = '放量前列';
+    subnote = `截至 ${b.time} · 同时点进度 ${(b.progress * 100).toFixed(1)}%`;
+    section = '核心 ETF · 按成交额排序';
     rows = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 5)
-      .map(r => [r.name, r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×', (r.ratio || 0) >= 1.35 ? UP : INK]);
+      .map(r => [
+        r.name,
+        r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×',
+        (r.ratio || 0) >= 1.35 ? UP : INK,
+        `成交额 ${fmtYi(r.amount)} 亿  ·  涨跌 ${fmtSgnPct(r.change_percent)}`,
+      ]);
   }
 
   // 情绪贴纸（小尺寸角标，不抢数据）
@@ -1281,7 +1746,7 @@ function drawShareCard(kind) {
     const dayRaw = rawText('#dayPnl').trim();
     moodUp = !!dayRaw && !dayRaw.startsWith('-');
   } else {
-    moodUp = (etfBoard?.weighted_change || 0) >= 0;
+    moodUp = (etfBoard?.ratio || 0) >= 1.12 || (etfBoard?.weighted_change || 0) >= 0;
   }
   const cat = shareCatImage(moodUp);
   if (cat.complete && cat.naturalWidth) {
@@ -1297,9 +1762,11 @@ function drawShareCard(kind) {
 
   scText(ctx, title, 56, 166, 28, INK, '700');
   scText(ctx, hero, 56, 234, heroSize, heroColor, '800');
+  if (subtitle) scText(ctx, subtitle, 58, 262, 17, MUTED, '600');
+  if (subnote) scText(ctx, subnote, 58, 286, 13, MUTED, '500');
 
   const boxW = 384, boxH = 92, boxGap = 16;
-  let y = 268;
+  let y = subnote ? 316 : subtitle ? 300 : 268;
   if (isStock) {
     drawMiniTrend(ctx, trend, 56, y, W - 112, 196, heroColor);
     y += 212;
@@ -1319,14 +1786,20 @@ function drawShareCard(kind) {
   y += 18;
   ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(56, y); ctx.lineTo(W - 56, y); ctx.stroke();
-  const rowGap = isStock ? 46 : 58;
+  const rowGap = isStock ? 46 : kind === 'etf' ? 64 : 58;
   rows.forEach((r, i) => {
-    const ry = y + 40 + i * rowGap;
-    scText(ctx, r[0], 56, ry, 20, INK, '600');
-    scText(ctx, r[1], W - 56, ry, 22, r[2], '700', 'right');
+    const ry = y + 38 + i * rowGap;
+    if (kind === 'etf' && r[3]) {
+      scText(ctx, r[0], 56, ry, 18, INK, '600');
+      scText(ctx, r[3], 56, ry + 20, 13, MUTED, '500');
+      scText(ctx, r[1], W - 56, ry + 3, 21, r[2], '700', 'right');
+    } else {
+      scText(ctx, r[0], 56, ry, 20, INK, '600');
+      scText(ctx, r[1], W - 56, ry, 22, r[2], '700', 'right');
+    }
     if (i < rows.length - 1) {
       ctx.strokeStyle = 'rgba(255,255,255,.045)';
-      ctx.beginPath(); ctx.moveTo(56, ry + 16); ctx.lineTo(W - 56, ry + 16); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(56, ry + rowGap - 9); ctx.lineTo(W - 56, ry + rowGap - 9); ctx.stroke();
     }
   });
 
@@ -1354,7 +1827,9 @@ function shareTitleOf(kind) {
 function applyShareContentUI(kind) {
   const ctx = shareContextOf(kind);
   const contentRow = $('#shareContentRow');
-  if (contentRow) contentRow.style.display = ctx === 'etf' ? 'none' : '';
+  // ETF 与临时预览（未加自选、无持仓）不显示「含持仓 / 仅行情」切换
+  const hideContentRow = ctx === 'etf' || (ctx === 'stock' && !!state.chartStock?._preview);
+  if (contentRow) contentRow.style.display = hideContentRow ? 'none' : '';
   // 两个选项按上下文切换文案：持仓↔仅行情；个股含持仓↔个股纯行情
   const segs = $$('#shareContentSeg .seg');
   if (segs[0]) {
@@ -1380,6 +1855,10 @@ function applyShareContentUI(kind) {
 function openShareCard(kind) {
   if (kind === 'etf' && !etfBoard) { toast('ETF 看板还没加载好，稍等一下喵'); return; }
   if ((kind === 'stock' || kind === 'stock_quotes') && !state.chartStock) { return; }
+  if ((kind === 'stock' || kind === 'stock_quotes') && !(state.chartStock.price > 0)) {
+    toast('行情加载中，请稍候…');
+    return;
+  }
   if (kind === 'stock' || kind === 'stock_quotes') closeModal('chartModal');
   // 个股入口默认走纯行情（不含持仓金额、无需打码）
   shareKind = kind === 'stock' ? 'stock_quotes' : kind;
@@ -1560,6 +2039,8 @@ $('#saveSettingsBtn')?.addEventListener('click', async () => {
   localStorage.setItem('sb-menubar', String(menubarOn));
   localStorage.setItem('sb-launch', String(launchOn));
   localStorage.setItem('sb-menu-symbol', fixedSymbol);
+  persistAlerts();
+  syncAlertSwitchUI();
   // 通知后端：显示开关 + 模式（固定/轮转）+ 隐私模式 + 自动刷新间隔
   try {
     await api.setMenubarDisplay(menubarOn);
@@ -1568,10 +2049,10 @@ $('#saveSettingsBtn')?.addEventListener('click', async () => {
     await api.setRefreshInterval(sec);
   } catch (e) { /* Web 预览忽略 */ }
   closeModal('settingsModal');
-  toast(`设置已保存 · 每 ${sec} 秒自动刷新`);
+  toast(`设置已保存 · 提醒已同步 · 每 ${sec} 秒自动刷新`);
 });
 
-// 添加股票搜索
+// 搜索股票（支持直接快速预览、一键分享或加入自选）
 const SEARCH_POOL = [
   { symbol: 'sh600519', name: '贵州茅台', market: 'cn' },
   { symbol: 'sz000858', name: '五粮液', market: 'cn' },
@@ -1582,15 +2063,66 @@ const SEARCH_POOL = [
   { symbol: 'us_tsla', name: '特斯拉', market: 'us' },
   { symbol: 'us_pltr', name: 'Palantir', market: 'us' },
 ];
+let searchSeq = 0;
+
+// 快速预览或一键分享搜索到的股票：不添加到自选列表
+async function previewSearchedStock(item, { openShare = false } = {}) {
+  closeModal('addModal');
+  resetPendingAdd();
+  const existing = state.stocks.find(x => x.symbol === item.symbol);
+  let target = existing;
+  if (!target) {
+    const q = quotesCache.find(x => x.symbol === item.symbol);
+    target = {
+      symbol: item.symbol,
+      name: item.name,
+      market: item.market,
+      price: q?.price || 0,
+      change: q?.change_percent || 0,
+      cost: 0,
+      shares: 0,
+      session: q?.session || '',
+      session_price: q?.session_price ?? null,
+      session_change: q?.session_change ?? null,
+      _preview: true,
+      _quoteTs: q ? Date.now() : 0,
+    };
+  }
+  await openChart(target);
+  if (openShare && state.chartStock === target && $('#chartModal')?.classList.contains('open')) {
+    openShareCard('stock_quotes');
+  }
+}
+
+// 在 K 线预览窗中一键收藏到自选
+$('#chartAddBtn')?.addEventListener('click', async () => {
+  const s = state.chartStock;
+  if (!s) return;
+  if (state.stocks.some(x => x.symbol === s.symbol)) {
+    updateChartHeader(s);
+    return;
+  }
+  delete s._preview;
+  state.stocks.push(s);
+  try { await api.addStock(s, s.cost || 0, s.shares || 0); } catch (e) { /* Web 预览忽略 */ }
+  renderList();
+  renderSummary();
+  updateChartHeader(s);
+  toast(`已将 ${s.name} 加入自选`);
+  if (!(s.price > 0)) refreshQuotes({ silent: true });
+});
+
 async function renderSearch(kw) {
   const box = $('#searchResults');
-  if (!kw.trim()) { box.innerHTML = '<div class="search-hint">输入关键词搜索 A股 / 港股 / 美股</div>'; return; }
+  const seq = ++searchSeq;
+  if (!kw.trim()) { box.innerHTML = '<div class="search-hint">输入关键词搜索 A股 / 港股 / 美股 · 不用添加也能预览和分享</div>'; return; }
 
-  // 优先走后端搜索，失败或 Web 预览走本地词库
+  // 优先走后端搜索，Web 预览或接口失败时回退本地词库
   let results = null;
   try {
     const real = await api.searchStocks(kw);
-    if (real && real.length) {
+    if (seq !== searchSeq) return;
+    if (Array.isArray(real)) {
       results = real.map(r => ({
         symbol: r.symbol, name: r.name,
         market: (r.market || '').toLowerCase().startsWith('cn') ? 'cn'
@@ -1598,33 +2130,90 @@ async function renderSearch(kw) {
       }));
     }
   } catch (e) { /* 回退本地词库 */ }
-  if (!results) results = SEARCH_POOL.filter(s => s.name.includes(kw) || s.symbol.toLowerCase().includes(kw.toLowerCase()));
+  if (seq !== searchSeq) return;
+  if (!results) {
+    const q = kw.trim().toLowerCase();
+    results = SEARCH_POOL.filter(s => s.name.toLowerCase().includes(q) || s.symbol.toLowerCase().includes(q));
+  }
   if (!results.length) { box.innerHTML = '<div class="search-hint">没有找到匹配的股票</div>'; return; }
 
-  box.innerHTML = results.slice(0, 12).map(s => `
-    <div class="search-item" data-symbol="${s.symbol}" data-name="${s.name}" data-market="${s.market}">
-      <div><div class="si-name">${s.name}</div><div class="si-code">${s.symbol} · ${MARKET_LABEL[s.market]}</div></div>
-      <span class="si-add">+ 添加</span>
-    </div>`).join('');
-  $$('.search-item').forEach(item => item.addEventListener('click', () => {
-    const sym = item.dataset.symbol;
-    if (state.stocks.find(s => s.symbol === sym)) { toast('该股票已在列表中'); return; }
-    pendingAdd = { symbol: sym, name: item.dataset.name, market: item.dataset.market };
-    $('#addSelectedName').textContent = `${item.dataset.name} · ${sym}`;
-    const box = $('#addSelected');
-    if (box) box.removeAttribute('hidden');
-    // 已能拿到实时价的标的，预填成本方便直接录持仓
-    const q = quotesCache.find(x => x.symbol === sym);
-    $('#addCostInput').placeholder = q && q.price ? `现价 ${fmtPrice(q.price)}` : '例如 195.50';
-    $$('.search-item').forEach(el => {
-      el.classList.toggle('selected', el === item);
-      const tag = el.querySelector('.si-add');
-      if (tag) tag.textContent = el === item ? '已选择' : '+ 添加';
-    });
-    $('#addCostInput').focus();
+  const visibleResults = results.slice(0, 12);
+  const marketCountsByName = new Map();
+  visibleResults.forEach(s => {
+    const key = s.name.trim().toLocaleLowerCase();
+    const markets = marketCountsByName.get(key) || new Set();
+    markets.add(s.market);
+    marketCountsByName.set(key, markets);
+  });
+  box.innerHTML = visibleResults.map(s => {
+    const added = state.stocks.some(x => x.symbol === s.symbol);
+    const symEsc = escHtml(s.symbol);
+    const nameEsc = escHtml(s.name);
+    const multiMarket = (marketCountsByName.get(s.name.trim().toLocaleLowerCase())?.size || 0) > 1;
+    return `
+    <div class="search-item ${multiMarket ? 'multi-market' : ''}" data-symbol="${symEsc}" data-name="${nameEsc}" data-market="${s.market}">
+      <div class="si-main">
+        <div class="si-name">${nameEsc}</div>
+        <div class="si-code"><span class="si-market-badge ${s.market}">${MARKET_LABEL[s.market]}</span><span>${symEsc}</span>${multiMarket ? '<span class="si-dual-badge">同名多市场</span>' : ''}</div>
+      </div>
+      <div class="si-actions">
+        <button class="si-btn" type="button" data-search-act="preview" title="快速查看实时分时，不加自选">预览</button>
+        <button class="si-btn" type="button" data-search-act="share" title="拉取行情并直接生成分享卡，不加自选">分享</button>
+        ${added
+          ? '<span class="si-btn is-added">已自选</span>'
+          : '<button class="si-btn primary" type="button" data-search-act="add" title="添加到自选并可填写持仓">+ 自选</button>'}
+      </div>
+    </div>`;
+  }).join('');
+
+  $$('.search-item').forEach(item => item.addEventListener('click', (e) => {
+    const stock = { symbol: item.dataset.symbol, name: item.dataset.name, market: item.dataset.market };
+    const actBtn = e.target.closest('[data-search-act]');
+    const act = actBtn?.dataset.searchAct || 'preview';
+
+    if (act === 'preview') {
+      previewSearchedStock(stock, { openShare: false });
+      return;
+    }
+    if (act === 'share') {
+      previewSearchedStock(stock, { openShare: true });
+      return;
+    }
+    if (act === 'add') {
+      if (state.stocks.find(s => s.symbol === stock.symbol)) { toast('该股票已在列表中'); return; }
+      pendingAdd = stock;
+      $('#addSelectedName').textContent = `${stock.name} · ${stock.symbol}`;
+      const selectedBox = $('#addSelected');
+      if (selectedBox) selectedBox.removeAttribute('hidden');
+      const q = quotesCache.find(x => x.symbol === stock.symbol);
+      $('#addCostInput').placeholder = q && q.price ? `现价 ${fmtPrice(q.price)}` : '例如 195.50';
+      $$('.search-item').forEach(el => {
+        el.classList.toggle('selected', el === item);
+        const addEl = el.querySelector('[data-search-act="add"]');
+        if (addEl) addEl.textContent = el === item ? '已选中' : '+ 自选';
+      });
+      $('#addCostInput').focus();
+    }
   }));
 }
-$('#searchInput')?.addEventListener('input', e => { resetPendingAdd(); renderSearch(e.target.value); });
+let searchDebounce = null;
+$('#searchInput')?.addEventListener('input', e => {
+  resetPendingAdd();
+  clearTimeout(searchDebounce);
+  const val = e.target.value;
+  searchDebounce = setTimeout(() => renderSearch(val), val.trim() ? 140 : 0);
+});
+$('#searchInput')?.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing || pendingAdd) return;
+  const first = $('#searchResults .search-item');
+  if (!first) return;
+  e.preventDefault();
+  previewSearchedStock({
+    symbol: first.dataset.symbol,
+    name: first.dataset.name,
+    market: first.dataset.market,
+  }, { openShare: false });
+});
 // 打开「添加股票」弹层（工具栏 ＋ 按钮 / 托盘菜单 / ⌘N 快捷键 共用）
 // 确认添加：带成本/股数落库，随后立刻刷新行情与汇总
 async function confirmAdd() {
@@ -1675,46 +2264,51 @@ $('#addSelectedClear')?.addEventListener('click', () => { resetPendingAdd(); ren
   if (e.key === 'Enter') { e.preventDefault(); confirmAdd(); }
 }));
 
-// ---------- 全局快捷键 ----------
+// ---------- 全局快捷键（不占用复制/粘贴/新建/标签等系统常用键，输入框内完全放行） ----------
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+}
+
 document.addEventListener('keydown', e => {
-  const mod = e.metaKey || e.ctrlKey;
+  // 输入框/下拉框内完全放行，确保 ⌘C / ⌘V / ⌘X / ⌘A / ⌘Z 等文本编辑键原生可用
+  if (isTypingTarget(e.target)) return;
+  const mod = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
   const key = e.key.toLowerCase();
-  // ⌘N / ⌘K：添加/搜索股票
-  if (mod && (key === 'n' || key === 'k')) {
+
+  // ⌘K：快速添加/搜索股票
+  if (mod && key === 'k') {
     e.preventDefault();
+    closeStockContextMenu();
     openAddModal();
     return;
   }
-  // ⌘R：刷新行情
+  // ⌘R：刷新行情（替代 WebView 默认整页重载）
   if (mod && key === 'r') {
     e.preventDefault();
     refreshQuotes({ spinBtn: true });
     return;
   }
-  // ⌘,：设置
+  // ⌘,：偏好设置（macOS 标准键）
   if (mod && key === ',') {
     e.preventDefault();
-    openModal('settingsModal');
+    closeStockContextMenu();
+    openSettingsModal();
     return;
   }
-  // ⌘1/2/3/4：切换市场（全部/A股/港股/美股）
-  if (mod && ['1', '2', '3', '4'].includes(e.key)) {
-    e.preventDefault();
-    const markets = ['all', 'cn', 'hk', 'us'];
-    const m = markets[parseInt(e.key) - 1];
-    const tab = document.querySelector(`.tab[data-market="${m}"]`);
-    if (tab) tab.click();
-    return;
-  }
-  // ⌘V：切换简洁/详细
-  if (mod && key === 'v') {
+  // ⌘\：切换简洁/详细形态（不占用 ⌘V 粘贴）
+  if (mod && (e.code === 'Backslash' || e.key === '\\')) {
     e.preventDefault();
     applyViewMode(state.viewMode === 'compact' ? 'detail' : 'compact');
     toast(state.viewMode === 'compact' ? '简洁模式' : '详细模式');
     return;
   }
-  // ↑↓ 在列表导航、Enter 打开详情（仅在无弹层时）
-  if (!document.querySelector('.modal-backdrop.open') && ['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
+  // ↑↓ 在列表导航、Enter 打开详情（仅在无弹层、无右键菜单且未按修饰键时）
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+    && !document.querySelector('.modal-backdrop.open')
+    && !$('#stockContextMenu')?.classList.contains('open')
+    && ['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
     const rows = $$('.stock-row');
     if (!rows.length) return;
     let idx = rows.findIndex(r => r.classList.contains('keyboard-focus'));
@@ -1729,10 +2323,125 @@ document.addEventListener('keydown', e => {
   }
 });
 // 首次展示提示（单行精简，显示于顶部安全区不遮挡按钮）
-setTimeout(() => toast('⌘K 搜索 · ⌘R 刷新 · ⌘V 切形态'), 1200);
+setTimeout(() => toast('⌘K 添加 · ⌘R 刷新 · ⌘\\ 切形态'), 1200);
+
+// ---------- 删除自选股（统一清理列表、缓存、提醒规则与弹层） ----------
+async function deleteStock(symbol) {
+  const s = state.stocks.find(x => x.symbol === symbol);
+  if (!s) return;
+  try {
+    await api.removeStock(symbol);
+  } catch (e) {
+    toast('删除失败：' + (e?.message || e));
+    return;
+  }
+  state.stocks = state.stocks.filter(x => x.symbol !== symbol);
+  chartCache.delete(chartCacheKey(s));
+  // 顺便清理该标的对应的个股提醒规则，避免孤儿规则
+  const beforeRules = state.alertRules.length;
+  state.alertRules = state.alertRules.filter(r => {
+    if (r.symbol === symbol) { alertRuntime.rules.delete(r.id); return false; }
+    return true;
+  });
+  if (state.alertRules.length !== beforeRules) {
+    persistAlerts();
+    updateAlertRuleCount();
+  }
+  if (state.menuSymbol === symbol) {
+    state.menuSymbol = '';
+    localStorage.setItem('sb-menu-symbol', '');
+    api.setMenubarMode(state.menuMode, '').catch(() => {});
+  }
+  if (state.chartStock?.symbol === symbol) {
+    state.chartStock = null;
+    closeModal('chartModal');
+  }
+  if (editingSymbol === symbol) {
+    editingSymbol = null;
+    closeModal('positionModal');
+  }
+  renderList();
+  renderSummary();
+  toast(`已从自选删除 ${s.name}`);
+}
+
+// ---------- 股票行右键菜单 ----------
+let ctxStock = null;
+let ctxConfirmTimer = null;
+
+function resetCtxRemoveConfirm() {
+  if (ctxConfirmTimer) { clearTimeout(ctxConfirmTimer); ctxConfirmTimer = null; }
+  const btn = $('#ctxRemoveBtn');
+  if (btn) {
+    btn.classList.remove('confirming');
+    btn.textContent = '从自选删除';
+  }
+}
+
+function closeStockContextMenu() {
+  const menu = $('#stockContextMenu');
+  if (!menu) return;
+  menu.classList.remove('open');
+  menu.setAttribute('aria-hidden', 'true');
+  ctxStock = null;
+  resetCtxRemoveConfirm();
+}
+
+function openStockContextMenu(s, x, y) {
+  const menu = $('#stockContextMenu');
+  if (!menu) return;
+  ctxStock = s;
+  resetCtxRemoveConfirm();
+  const posLabel = $('#ctxPosLabel');
+  if (posLabel) posLabel.textContent = (s.cost && s.shares) ? '编辑持仓' : '录入持仓';
+  menu.classList.add('open');
+  menu.setAttribute('aria-hidden', 'false');
+  const pad = 8;
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(pad, x), window.innerWidth - rect.width - pad);
+  const top = Math.min(Math.max(pad, y), window.innerHeight - rect.height - pad);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+$('#stockContextMenu')?.addEventListener('click', async (e) => {
+  const item = e.target.closest('[data-ctx]');
+  if (!item || !ctxStock) return;
+  const s = ctxStock;
+  const action = item.dataset.ctx;
+  if (action === 'chart') { closeStockContextMenu(); openChart(s); }
+  else if (action === 'position') { closeStockContextMenu(); openPosition(s); }
+  else if (action === 'alert') { closeStockContextMenu(); openAlertModal(s.symbol); }
+  else if (action === 'remove') {
+    if (!item.classList.contains('confirming')) {
+      item.classList.add('confirming');
+      item.textContent = (s.cost && s.shares) ? '含持仓 · 再次点击删除' : '再次点击确认删除';
+      ctxConfirmTimer = setTimeout(resetCtxRemoveConfirm, 3000);
+      return;
+    }
+    closeStockContextMenu();
+    await deleteStock(s.symbol);
+  }
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('#stockContextMenu')) closeStockContextMenu();
+});
+window.addEventListener('blur', closeStockContextMenu);
+$('#stockList')?.addEventListener('scroll', closeStockContextMenu, { passive: true });
 
 // ---------- 持仓编辑 ----------
 let editingSymbol = null;
+let posRemoveConfirmTimer = null;
+
+function resetPositionRemoveConfirm() {
+  if (posRemoveConfirmTimer) { clearTimeout(posRemoveConfirmTimer); posRemoveConfirmTimer = null; }
+  const btn = $('#removeStockBtn');
+  if (btn) {
+    btn.classList.remove('confirming');
+    btn.textContent = '从自选中删除这只股票';
+  }
+}
 
 function openPosition(s) {
   editingSymbol = s.symbol;
@@ -1740,6 +2449,9 @@ function openPosition(s) {
   $('#positionSub').textContent = `${s.symbol} · 现价 ${fmtPrice(s.price)}`;
   $('#costInput').value = s.cost || '';
   $('#sharesInput').value = s.shares || '';
+  const clearBtn = $('#clearPositionBtn');
+  if (clearBtn) clearBtn.hidden = !(s.cost && s.shares);
+  resetPositionRemoveConfirm();
   updatePositionPreview();
   openModal('positionModal');
   setTimeout(() => $('#costInput').focus(), 100);
@@ -1812,6 +2524,22 @@ $('#clearPositionBtn')?.addEventListener('click', async () => {
   toast('持仓已清除');
 });
 
+$('#removeStockBtn')?.addEventListener('click', async () => {
+  const s = state.stocks.find(x => x.symbol === editingSymbol);
+  if (!s) return;
+  const btn = $('#removeStockBtn');
+  if (!btn.classList.contains('confirming')) {
+    btn.classList.add('confirming');
+    btn.textContent = (s.cost && s.shares)
+      ? `含持仓 · 再次点击确认删除 ${s.name}`
+      : `再次点击确认删除 ${s.name}`;
+    posRemoveConfirmTimer = setTimeout(resetPositionRemoveConfirm, 3000);
+    return;
+  }
+  resetPositionRemoveConfirm();
+  await deleteStock(s.symbol);
+});
+
 // ---------- Toast ----------
 let toastTimer;
 function toast(msg) {
@@ -1836,7 +2564,9 @@ function setupTrayListeners() {
     const quotes = Array.isArray(e.payload) ? e.payload : null;
     if (!quotes || !quotes.length) return;
     lastBackendSyncAt = Date.now();
+    const prevChanges = capturePrevChanges();
     if (mergeQuotes(quotes)) {
+      evaluateStockAlerts(prevChanges);
       renderList();
       renderSummary();
       refreshTime();
@@ -1844,6 +2574,7 @@ function setupTrayListeners() {
         updateChartHeader(state.chartStock);
       }
       if (state.filter === 'etf') refreshEtf({ silent: true });
+      else if (shouldPollEtfAlerts()) refreshEtf({ silent: true, minInterval: 60 * 1000 });
     }
   });
   // 托盘菜单「刷新行情」（兼容兜底，静默刷新）
@@ -1869,14 +2600,14 @@ function setupTrayListeners() {
   listen('portfolio-changed', async () => {
     try {
       const saved = await api.listStocks();
-      if (saved && saved.length) {
+      if (Array.isArray(saved)) {
         state.stocks = saved.map(s => ({
           symbol: s.symbol, name: s.name,
           market: (s.market || 'US').toLowerCase().startsWith('cn') ? 'cn'
                 : (s.market || 'US').toLowerCase().startsWith('hk') ? 'hk' : 'us',
           price: 0, change: 0, cost: s.cost || 0, shares: s.shares || 0, session: '',
         }));
-        const quotes = await api.fetchQuotes(saved);
+        const quotes = saved.length ? await api.fetchQuotes(saved) : null;
         if (quotes) mergeQuotes(quotes);
         renderList(); renderSummary();
         toast('持仓已由 Agent 更新');
@@ -1892,6 +2623,7 @@ async function init() {
   $$('#appearanceSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.theme));
   $$('#colorThemeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.colorTheme));
   $$('#currencySeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === state.currencyMode));
+  syncAlertSwitchUI();
 
   // Tauri 环境：拉取实时汇率 + 加载持久化股票列表 + 拉取真实行情
   await refreshRates();
@@ -1947,17 +2679,7 @@ async function init() {
   }
   // 时钟每秒更新改为 30 秒（够用且省资源）
   setInterval(refreshTime, 30000);
-  window.addEventListener('resize', () => {
-    const modal = $('#chartModal');
-    if (modal.classList.contains('open') && state.chartStock) {
-      const current = state.chartStock;
-      api.fetchChart(current.symbol, current.market).then(real => {
-        if (!real || !real.length || !modal.classList.contains('open')) return;
-        const pts = real.map(p => ({ price: p.price, avg: p.avg_price, time: p.time }));
-        drawChart(pts, current.change >= 0, current.market);
-      }).catch(() => {});
-    }
-  });
+  window.addEventListener('resize', () => redrawChartFromCache(state.chartStock));
 }
 init();
 })();
