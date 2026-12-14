@@ -1358,7 +1358,9 @@ let privacyHidden = localStorage.getItem('sb-privacy') === 'hidden';
 
 function applyPrivacy() {
   document.documentElement.setAttribute('data-privacy', privacyHidden ? 'hidden' : 'show');
+  // 隐私只遮「金额」：盈亏/市值/成本/持仓股数等；个股价格、涨跌幅、分时统计与代码始终可见
   $$('[data-amount]').forEach(el => {
+    if (el.matches('.stock-price, .stock-session, #chartPrice, #chartSession, #chartExtBadge, #positionSub')) return;
     if (privacyHidden) {
       // 渲染函数会重写 textContent：只要当前不是遮罩值，就记录新的原始值
       if (el.textContent !== '•••••') el.dataset.orig = el.textContent;
@@ -2054,16 +2056,46 @@ $('#saveSettingsBtn')?.addEventListener('click', async () => {
 
 // 搜索股票（支持直接快速预览、一键分享或加入自选）
 const SEARCH_POOL = [
-  { symbol: 'sh600519', name: '贵州茅台', market: 'cn' },
-  { symbol: 'sz000858', name: '五粮液', market: 'cn' },
-  { symbol: 'hk00700', name: '腾讯控股', market: 'hk' },
-  { symbol: 'hk09988', name: '阿里巴巴-W', market: 'hk' },
-  { symbol: 'us_aapl', name: '苹果', market: 'us' },
-  { symbol: 'us_nvda', name: '英伟达', market: 'us' },
-  { symbol: 'us_tsla', name: '特斯拉', market: 'us' },
-  { symbol: 'us_pltr', name: 'Palantir', market: 'us' },
+  { symbol: 'sh600519', name: '贵州茅台', market: 'cn', price: 1528.5, change: 1.86 },
+  { symbol: 'sz000858', name: '五粮液', market: 'cn', price: 141.2, change: 0.72 },
+  { symbol: 'hk00700', name: '腾讯控股', market: 'hk', price: 352.0, change: 1.38 },
+  { symbol: 'hk09988', name: '阿里巴巴-W', market: 'hk', price: 88.65, change: -0.42 },
+  { symbol: 'us_aapl', name: '苹果', market: 'us', price: 235.4, change: 0.86 },
+  { symbol: 'us_nvda', name: '英伟达', market: 'us', price: 152.3, change: 2.14 },
+  { symbol: 'us_tsla', name: '特斯拉', market: 'us', price: 268.9, change: -1.05 },
+  { symbol: 'us_pltr', name: 'Palantir', market: 'us', price: 42.8, change: 4.17 },
 ];
 let searchSeq = 0;
+
+// 搜索结果批量拉取实时行情（不加自选，仅用于行内简洁展示），并写入 quotesCache 供预览复用
+async function fetchSearchQuotes(stocks) {
+  const missing = stocks.filter(s => {
+    const q = quotesCache.find(x => x.symbol === s.symbol);
+    return !q || !q.price || Date.now() - (q._ts || 0) > 15000;
+  });
+  if (!missing.length) return;
+  const payload = missing.map(s => ({
+    id: s.symbol, name: s.name, market: s.market,
+    symbol: s.symbol, cost: 0, shares: 0,
+  }));
+  let quotes = null;
+  try { quotes = await api.fetchQuotes(payload); } catch (e) { quotes = null; }
+  if (!Array.isArray(quotes)) return;
+  quotes.forEach(q => {
+    if (!q || !q.symbol) return;
+    q._ts = Date.now();
+    const idx = quotesCache.findIndex(x => x.symbol === q.symbol);
+    if (idx >= 0) quotesCache[idx] = q; else quotesCache.push(q);
+  });
+}
+
+function searchRowQuote(s) {
+  const q = quotesCache.find(x => x.symbol === s.symbol);
+  const price = q?.price || s.price;
+  const chg = q?.change_percent !== undefined && q?.change_percent !== null ? q.change_percent : s.change;
+  if (!(price > 0) || !Number.isFinite(chg)) return '<span class="si-quote muted">—</span>';
+  return `<span class="si-quote ${pnlClass(chg)}"><b>${fmtPrice(price)}</b><i>${fmtChange(chg)}</i></span>`;
+}
 
 // 快速预览或一键分享搜索到的股票：不添加到自选列表
 async function previewSearchedStock(item, { openShare = false } = {}) {
@@ -2145,6 +2177,9 @@ async function renderSearch(kw) {
     markets.add(s.market);
     marketCountsByName.set(key, markets);
   });
+  // 并行拉一次行情用于行内简洁展示；Web 预览/失败时回退词库自带演示价或占位
+  await fetchSearchQuotes(visibleResults);
+  if (seq !== searchSeq) return;
   box.innerHTML = visibleResults.map(s => {
     const added = state.stocks.some(x => x.symbol === s.symbol);
     const symEsc = escHtml(s.symbol);
@@ -2153,7 +2188,7 @@ async function renderSearch(kw) {
     return `
     <div class="search-item ${multiMarket ? 'multi-market' : ''}" data-symbol="${symEsc}" data-name="${nameEsc}" data-market="${s.market}">
       <div class="si-main">
-        <div class="si-name">${nameEsc}</div>
+        <div class="si-name-row"><span class="si-name">${nameEsc}</span>${searchRowQuote(s)}</div>
         <div class="si-code"><span class="si-market-badge ${s.market}">${MARKET_LABEL[s.market]}</span><span>${symEsc}</span>${multiMarket ? '<span class="si-dual-badge">同名多市场</span>' : ''}</div>
       </div>
       <div class="si-actions">
