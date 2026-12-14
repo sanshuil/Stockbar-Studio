@@ -271,6 +271,18 @@ pub fn get_hide_amount(state: State<'_, AppState>) -> bool {
     state.hide_amount()
 }
 
+/// 设置行情自动刷新间隔（秒，3～300），菜单栏后台任务与主界面同步生效。
+#[tauri::command]
+pub fn set_refresh_interval(state: State<'_, AppState>, secs: u64) -> u64 {
+    state.set_refresh_secs(secs)
+}
+
+/// 读取行情自动刷新间隔（秒）。
+#[tauri::command]
+pub fn get_refresh_interval(state: State<'_, AppState>) -> u64 {
+    state.refresh_secs()
+}
+
 fn market_code(market: &Market) -> &'static str {
     match market {
         Market::CN => "cn",
@@ -320,22 +332,26 @@ fn us_ticker(symbol: &str) -> String {
     raw.to_string()
 }
 
-/// 切换窗口形态：compact（简洁浮窗 452×720 固定）/ detail（详细工作台 1000×680 可缩放）。
+/// 切换窗口形态：compact（简洁浮窗 452×720，可缩放）/ detail（详细工作台 1000×680，可缩放）。
 #[tauri::command]
 pub fn set_window_mode(window: Window, mode: &str) -> Result<(), String> {
-    let (w, h, resizable, min) = if mode == "detail" {
-        (1000.0, 680.0, true, Some((800.0, 560.0)))
+    let (w, h, mw, mh) = if mode == "detail" {
+        (1000.0, 680.0, 760.0, 520.0)
     } else {
-        (452.0, 720.0, false, None)
+        (452.0, 720.0, 360.0, 460.0)
     };
-    if let Some((mw, mh)) = min {
-        window.set_min_size(Some(Size::Logical(tauri::LogicalSize { width: mw, height: mh })))
-            .map_err(|e| e.to_string())?;
-    } else {
-        window.set_min_size(None::<Size>).map_err(|e| e.to_string())?;
-    }
-    window.set_resizable(resizable).map_err(|e| e.to_string())?;
-    window.set_size(Size::Logical(tauri::LogicalSize { width: w, height: h }))
+    window
+        .set_min_size(Some(Size::Logical(tauri::LogicalSize {
+            width: mw,
+            height: mh,
+        })))
+        .map_err(|e| e.to_string())?;
+    window.set_resizable(true).map_err(|e| e.to_string())?;
+    window
+        .set_size(Size::Logical(tauri::LogicalSize {
+            width: w,
+            height: h,
+        }))
         .map_err(|e| e.to_string())?;
     Ok(())
 }

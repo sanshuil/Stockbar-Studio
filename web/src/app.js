@@ -78,16 +78,21 @@ const api = {
     if (!isTauri) return null;
     return tauriInvoke('set_hide_amount', { hidden: !!hidden });
   },
+  async setRefreshInterval(secs) {
+    if (!isTauri) return null;
+    return tauriInvoke('set_refresh_interval', { secs: Number(secs) || 10 });
+  },
   async getMenubarSettings() {
     if (!isTauri) return null;
-    const [display, mode, symbol, privacy, hideAmount] = await Promise.all([
+    const [display, mode, symbol, privacy, hideAmount, refreshSecs] = await Promise.all([
       tauriInvoke('get_menubar_display'),
       tauriInvoke('get_menubar_mode'),
       tauriInvoke('get_menubar_symbol'),
       tauriInvoke('get_menubar_privacy'),
       tauriInvoke('get_hide_amount'),
+      tauriInvoke('get_refresh_interval'),
     ]);
-    return { display, mode, symbol, privacy, hideAmount };
+    return { display, mode, symbol, privacy, hideAmount, refreshSecs };
   },
   async getAppVersion() {
     if (!isTauri) return 'web-preview';
@@ -159,6 +164,8 @@ const state = {
   menuSymbol: '', // 固定模式下选中的股票 symbol
   menuPrivacy: localStorage.getItem('sb-menu-privacy') || 'off', // off = 标准；stealth = 隐蔽；icon = 纯图标
   viewMode: localStorage.getItem('sb-view') || 'compact', // 默认简洁：菜单栏点开就是快速瞄一眼；detail = 详细工作台
+  chartStats: null, // 当前个股真实分时统计：今开/最高/最低/均价/昨收/振幅
+  chartPts: [],     // 当前个股分时点（用于分享卡片内嵌走势图）
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -292,8 +299,32 @@ function renderSummary() {
       mv += toCNY(s.price * s.shares, s.market);
     }
   });
-  $('#dayPnl').textContent = fmtMoney(day, true, '¥');
-  $('#dayPnl').className = 's-value ' + pnlClass(day);
+  // 比例口径：今日涨跌率 = 日盈亏 / 昨收市值；总收益率 = 浮盈 / 成本市值
+  let prevMv = 0, costMv = 0;
+  state.stocks.forEach(s => {
+    if (s.cost && s.shares) {
+      const prev = s.price / (1 + s.change / 100);
+      prevMv += toCNY(prev * s.shares, s.market);
+      costMv += toCNY(s.cost * s.shares, s.market);
+    }
+  });
+  const dayPct = prevMv > 0 ? day / prevMv * 100 : 0;
+  const totalPct = costMv > 0 ? float / costMv * 100 : 0;
+  const dayEl = $('#dayPnl');
+  if (dayEl) {
+    dayEl.textContent = fmtMoney(day, true, '¥');
+    dayEl.className = 's-value ' + pnlClass(day);
+    const badge = $('#dayPct');
+    if (badge) {
+      badge.textContent = fmtChange(dayPct);
+      badge.className = 's-pct ' + pnlClass(dayPct);
+    }
+  }
+  const totalBadge = $('#totalPct');
+  if (totalBadge) {
+    totalBadge.textContent = fmtChange(totalPct);
+    totalBadge.className = 'summary-total-pct ' + pnlClass(totalPct);
+  }
   $('#floatPnl').textContent = fmtMoney(float, true, '¥');
   $('#floatPnl').className = 's-value ' + pnlClass(float);
   $('#marketValue').textContent = fmtMoney(mv, false, '¥');
@@ -444,16 +475,26 @@ async function openChart(s) {
     pts = genChartData(s.symbol.length * 13, s.change >= 0);
   }
 
+  state.chartPts = pts;
   // 弹层可能已被关闭，避免无效绘制
   if (!$('#chartModal').classList.contains('open')) return;
   const effChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
   drawChart(pts, effChange >= 0, s.market);
 
   const prices = pts.map(p => p.price);
-  const high = fmtPrice(Math.max(...prices));
-  const low = fmtPrice(Math.min(...prices));
-  const open = fmtPrice(pts[0].price);
+  const rawHigh = Math.max(...prices), rawLow = Math.min(...prices), rawOpen = pts[0].price;
+  const effectiveChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
+  // 昨收须按常规盘涨跌幅反推（盘外涨跌对应的是盘外价，不是常规收盘价）
+  const prevRaw = s.change > -100 ? s.price / (1 + s.change / 100) : s.price;
+  const high = fmtPrice(rawHigh);
+  const low = fmtPrice(rawLow);
+  const open = fmtPrice(rawOpen);
   const avgLast = fmtPrice(pts[pts.length - 1].avg);
+  const amplitude = prevRaw > 0 ? (rawHigh - rawLow) / prevRaw * 100 : 0;
+  state.chartStats = {
+    open: rawOpen, high: rawHigh, low: rawLow,
+    avg: pts[pts.length - 1].avg, prev: prevRaw, amplitude,
+  };
   const chgColor = pnlClass(effChange);
   $('#chartStats').innerHTML = `
     <div class="chart-stat"><span class="cs-label">今开</span><span class="cs-value">${open}</span></div>
@@ -593,6 +634,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') $$('.modal-b
 function openSettingsModal() {
   fillFixedSymbolSelect(state.menuSymbol);
   applyMenuPrivacyUI(state.menuPrivacy);
+  if ($('#refreshSelect')) $('#refreshSelect').value = String(autoRefreshSec);
   openModal('settingsModal');
 }
 $('#settingsBtn')?.addEventListener('click', openSettingsModal);
@@ -886,6 +928,27 @@ function setPrivacy(hidden) {
   toast(hidden ? '金额已隐藏' : '金额已显示');
 }
 $('#privacyToggle')?.addEventListener('click', () => setPrivacy(!privacyHidden));
+
+// ---------- 桌面版窗口拖拽（隐形原生体验） ----------
+// 顶部原生标题栏带（0–38px）以及品牌栏空白区域直接支持按住拖动窗口，无需丑陋的显式抓手条；
+// 交互按钮/输入控件全部排除，避免误触。
+(function setupWindowDrag() {
+  if (!isTauri) return;
+  const startDrag = () => {
+    try { window.__TAURI_INTERNALS__.invoke('plugin:window|start_dragging', {}); } catch (e) { /* 忽略 */ }
+  };
+  const NO_DRAG_SEL = 'button, a, input, select, textarea, label, [role="button"], .icon-btn, .close-btn';
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest(NO_DRAG_SEL)) return;
+    const inTopZone = e.clientY <= 38;
+    const modalOpen = !!document.querySelector('.modal-backdrop.open');
+    const inHeader = !modalOpen && !!e.target.closest('.panel-header');
+    if (!inTopZone && !inHeader) return;
+    e.preventDefault();
+    startDrag();
+  });
+})();
 // 遮罩状态下也从缓存的原始值生成分享文本
 function rawText(sel) {
   const el = $(sel);
@@ -956,6 +1019,36 @@ async function shareStock(s) {
   await finishShare(lines.join('\n'));
 }
 
+// 个股纯行情：只有代码、现价、涨跌幅与时间，不含持仓/成本/盈亏，更不打码
+async function shareStockQuote(s) {
+  if (!s) return;
+  const lines = [
+    `【Stockbar Studio · 个股行情 ${shareStamp()}】`,
+    `${s.name}（${s.symbol}）  ${MARKET_LABEL[s.market] || s.market}`,
+    `现价 ${fmtPrice(s.price)}  涨跌幅 ${fmtChange(s.change)}`,
+    '— 行情仅供参考，不构成投资建议',
+  ];
+  await finishShare(lines.join('\n'));
+}
+
+// 仅分享行情：只列自选股名称、现价与涨跌幅，不包含任何持仓、成本与盈亏信息
+async function shareQuotes() {
+  const list = state.stocks.slice().sort((a, b) => b.change - a.change);
+  if (!list.length) { toast('还没有可分享的自选股'); return; }
+  const byMarket = { cn: 'A股', hk: '港股', us: '美股' };
+  const lines = [`【Stockbar Studio · 自选行情 ${shareStamp()}】`];
+  for (const m of ['cn', 'hk', 'us']) {
+    const group = list.filter(x => x.market === m);
+    if (!group.length) continue;
+    lines.push(`${byMarket[m]}：`);
+    for (const x of group) {
+      lines.push(`· ${x.name}  ${fmtPrice(x.price)}  ${fmtChange(x.change)}`);
+    }
+  }
+  lines.push('— 行情仅供参考，不构成投资建议');
+  await finishShare(lines.join('\n'));
+}
+
 async function shareEtf() {
   if (!etfBoard) {
     toast('ETF 看板还没加载好，稍等一下喵');
@@ -977,7 +1070,22 @@ async function shareEtf() {
 
 // ---------- 分享卡片：Canvas 绘制成 PNG（参考开源 share-card 的排版思路：
 // 品牌头 → 主视觉数字 → 指标格 → 明细行 → 免责声明），一键复制图片或保存 ----------
-let shareKind = 'portfolio';
+let shareKind = 'quotes'; // 默认分享仅行情：不含任何持仓与金额，也不需要打码
+
+// 分享卡片猫咪贴纸：涨用狂喜猫、跌用崩溃猫（用户提供的贴纸，单帧 GIF 保留透明背景）
+const shareCats = {};
+function shareCatImage(up) {
+  const key = up ? 'bull' : 'bear';
+  if (!shareCats[key]) {
+    const img = new Image();
+    img.onload = () => {
+      if ($('#shareModal')?.classList.contains('open') && shareKind) drawShareCard(shareKind);
+    };
+    img.src = `assets/cat-${key}.gif`;
+    shareCats[key] = img;
+  }
+  return shareCats[key];
+}
 
 function scRound(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -1003,136 +1111,304 @@ function scBox(ctx, x, y, w, h, label, value, color = '#f2f4f8') {
   scText(ctx, value, x + 18, y + 68, 25, color, '700');
 }
 
+// 卡片内嵌分时走势（只画真实分时点；点数不足时留白说明）
+function drawMiniTrend(ctx, pts, x, y, w, h, color) {
+  ctx.fillStyle = 'rgba(255,255,255,.035)';
+  scRound(ctx, x, y, w, h, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1; ctx.stroke();
+  scText(ctx, '分时走势', x + 18, y + 26, 14, '#8b94a8', '600');
+  if (!pts || pts.length < 2) {
+    scText(ctx, '暂无分时数据', x + w / 2, y + h / 2 + 8, 18, '#8b94a8', '500', 'center');
+    return;
+  }
+  const prices = pts.map(p => p.price);
+  let rawMin = Math.min(...prices), rawMax = Math.max(...prices);
+  const span = Math.max(rawMax - rawMin, rawMax * 0.006, 0.001);
+  const pad = span * 0.16;
+  const min = rawMin - pad, max = rawMax + pad;
+  const left = x + 18, right = x + w - 18, top = y + 42, bottom = y + h - 30;
+  const px = i => left + (right - left) * i / (pts.length - 1);
+  const py = v => bottom - (v - min) / (max - min) * (bottom - top);
+
+  ctx.strokeStyle = 'rgba(255,255,255,.045)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const gy = top + (bottom - top) * i / 4;
+    ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(right, gy); ctx.stroke();
+  }
+  const grad = ctx.createLinearGradient(0, top, 0, bottom);
+  grad.addColorStop(0, color + '3d'); grad.addColorStop(1, color + '00');
+  ctx.beginPath();
+  ctx.moveTo(left, py(pts[0].price));
+  pts.forEach((p, i) => ctx.lineTo(px(i), py(p.price)));
+  ctx.lineTo(right, bottom); ctx.lineTo(left, bottom); ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.beginPath();
+  pts.forEach((p, i) => i === 0 ? ctx.moveTo(px(i), py(p.price)) : ctx.lineTo(px(i), py(p.price)));
+  ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const v = p.avg > 0 ? p.avg : p.price;
+    i === 0 ? ctx.moveTo(px(i), py(v)) : ctx.lineTo(px(i), py(v));
+  });
+  ctx.strokeStyle = 'rgba(138,180,255,.75)'; ctx.lineWidth = 1.2; ctx.stroke();
+  scText(ctx, pts[0].time || '--:--', left, y + h - 10, 12, '#8b94a8', '500');
+  scText(ctx, pts[pts.length - 1].time || '--:--', right, y + h - 10, 12, '#8b94a8', '500', 'right');
+}
+
 function drawShareCard(kind) {
   const canvas = $('#shareCanvas');
   const ctx = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
-  const UP = '#ff5b5b', DOWN = '#16a34a', MUTED = '#8b94a8', INK = '#f2f4f8';
+  const INK = '#f2f4f8', MUTED = '#8b94a8', UP = '#ff5b5b', DOWN = '#16a34a', ACCENT = '#8ab4ff';
+  const isStock = kind === 'stock' || kind === 'stock_quotes';
 
-  // 背景：深色渐变 + 两团柔光
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, '#1b2030'); bg.addColorStop(1, '#0e1220');
   ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-  const glow = ctx.createRadialGradient(760, 90, 0, 760, 90, 420);
-  glow.addColorStop(0, 'rgba(91,141,239,.22)'); glow.addColorStop(1, 'rgba(91,141,239,0)');
-  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, 500);
-  const glow2 = ctx.createRadialGradient(60, 1120, 0, 60, 1120, 400);
-  glow2.addColorStop(0, 'rgba(124,108,240,.16)'); glow2.addColorStop(1, 'rgba(124,108,240,0)');
-  ctx.fillStyle = glow2; ctx.fillRect(0, 700, W, 500);
+  const glow = ctx.createRadialGradient(820, 80, 0, 820, 80, 360);
+  glow.addColorStop(0, 'rgba(91,141,239,.20)'); glow.addColorStop(1, 'rgba(91,141,239,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, 420);
 
-  // 品牌头
-  const mark = ctx.createLinearGradient(64, 60, 108, 104);
+  // 紧凑品牌头
+  const mark = ctx.createLinearGradient(56, 40, 94, 78);
   mark.addColorStop(0, '#5b8def'); mark.addColorStop(1, '#7c6cf0');
-  ctx.fillStyle = mark; scRound(ctx, 64, 60, 44, 44, 12); ctx.fill();
-  scText(ctx, 'S', 86, 91, 24, '#fff', '800', 'center');
-  scText(ctx, 'Stockbar Studio', 122, 84, 24, INK, '700');
-  scText(ctx, '行情分享卡片', 122, 108, 14, MUTED, '500');
-  scText(ctx, shareStamp(), W - 64, 90, 15, MUTED, '500', 'right');
-  const line = ctx.createLinearGradient(64, 150, W - 64, 150);
-  line.addColorStop(0, '#5b8def'); line.addColorStop(.6, '#7c6cf0'); line.addColorStop(1, 'rgba(124,108,240,0)');
+  ctx.fillStyle = mark; scRound(ctx, 56, 40, 38, 38, 11); ctx.fill();
+  scText(ctx, 'S', 75, 67, 21, '#fff', '800', 'center');
+  scText(ctx, 'Stockbar Studio', 106, 64, 21, INK, '700');
+  scText(ctx, '行情快照', 106, 84, 13, MUTED, '500');
+  scText(ctx, shareStamp(), W - 190, 68, 14, MUTED, '500', 'right');
+  const line = ctx.createLinearGradient(56, 106, W - 56, 106);
+  line.addColorStop(0, '#5b8def'); line.addColorStop(.55, '#7c6cf0'); line.addColorStop(1, 'rgba(124,108,240,0)');
   ctx.strokeStyle = line; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(64, 150); ctx.lineTo(W - 64, 150); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(56, 106); ctx.lineTo(W - 56, 106); ctx.stroke();
 
-  let title = '', hero = '', heroColor = INK, heroSize = 62;
-  let boxes = [], section = '', rows = [];
+  let title = '', hero = '', heroColor = INK, heroSize = 48;
+  let boxes = [], section = '', rows = [], trend = null;
 
   if (kind === 'portfolio') {
-    title = '持仓快照';
+    title = '持仓总览';
     hero = hideAmount(rawText('#summaryTotal'));
     const day = hideAmount(rawText('#dayPnl')), flt = hideAmount(rawText('#floatPnl'));
     const rateRaw = rawText('#detailRate');
-    boxes = [['今日盈亏', day, day.includes('-') ? DOWN : UP], ['浮动盈亏', flt, flt.includes('-') ? DOWN : UP], ['持仓市值', hideAmount(rawText('#marketValue'))], ['收益率', rateRaw, rateRaw.includes('-') ? DOWN : UP]];
+    boxes = [
+      ['今日盈亏', day, day.includes('-') ? DOWN : UP],
+      ['浮动盈亏', flt, flt.includes('-') ? DOWN : UP],
+      ['持仓市值', hideAmount(rawText('#marketValue')), INK],
+      ['收益率', rateRaw, rateRaw.includes('-') ? DOWN : UP],
+    ];
     section = '主要持仓';
     rows = state.stocks.filter(s => s.cost && s.shares)
       .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
       .slice(0, 5).map(s => [s.name, fmtChange(s.change), pnlClass(s.change) === 'up' ? UP : DOWN]);
-  } else if (kind === 'stock') {
+  } else if (kind === 'quotes') {
+    title = '市场一览';
+    const list = state.stocks.slice().sort((a, b) => b.change - a.change);
+    const upCnt = list.filter(x => x.change >= 0).length;
+    hero = `${list.length} 只自选 · ${upCnt} 涨 ${list.length - upCnt} 跌`;
+    heroSize = 38;
+    boxes = [
+      ['A股', `${list.filter(x => x.market === 'cn').length} 只`, INK],
+      ['港股', `${list.filter(x => x.market === 'hk').length} 只`, INK],
+      ['美股', `${list.filter(x => x.market === 'us').length} 只`, INK],
+      ['上涨占比', list.length ? `${Math.round(upCnt / list.length * 100)}%` : '—', upCnt >= list.length / 2 ? UP : DOWN],
+    ];
+    section = '涨跌一览';
+    rows = list.slice(0, 6).map(x => [
+      `${x.name}  ${fmtPrice(x.price)}`, fmtChange(x.change),
+      pnlClass(x.change) === 'up' ? UP : DOWN,
+    ]);
+  } else if (kind === 'stock' || kind === 'stock_quotes') {
     const s = state.chartStock;
     if (!s) return;
+    const st = state.chartStats;
+    const prev = st?.prev || s.price / (1 + s.change / 100);
+    const high = st?.high ?? s.price, low = st?.low ?? s.price, avg = st?.avg ?? s.price;
+    const amp = st?.amplitude ?? 0;
     title = `${s.name}（${s.symbol}）`;
-    hero = `${hideAmount(fmtPrice(s.price))}  ${fmtChange(s.change)}`;
-    heroColor = pnlClass(s.change) === 'up' ? UP : DOWN; heroSize = 52;
+    hero = `${kind === 'stock' ? hideAmount(fmtPrice(s.price)) : fmtPrice(s.price)}  ${fmtChange(s.change)}`;
+    heroColor = pnlClass(s.change) === 'up' ? UP : DOWN;
+    trend = state.chartPts;
     boxes = [
-      ['市场', MARKET_LABEL[s.market] || s.market, INK],
-      ['涨跌幅', fmtChange(s.change), heroColor],
-      ['持仓', s.cost && s.shares ? hideAmount(String(s.shares)) + ' 股' : '未持仓', INK],
-      ['成本', s.cost ? hideAmount(fmtPrice(s.cost)) : '—', INK],
+      ['今开', fmtPrice(st?.open ?? s.price), INK],
+      ['最高', fmtPrice(high), UP],
+      ['最低', fmtPrice(low), DOWN],
+      ['均价', fmtPrice(avg), ACCENT],
     ];
-    section = '持仓明细';
-    rows = [
-      ['现价', hideAmount(fmtPrice(s.price)), INK],
-      ['涨跌幅', fmtChange(s.change), heroColor],
-      ['浮动盈亏', s.cost && s.shares ? hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true)) : '—', INK],
-      ['数据时间', shareStamp(), INK],
-    ];
+    if (kind === 'stock') {
+      section = '持仓明细';
+      rows = [
+        ['持仓', s.cost && s.shares ? hideAmount(String(s.shares)) + ' 股' : '未持仓', INK],
+        ['成本', s.cost ? hideAmount(fmtPrice(s.cost)) : '—', INK],
+        ['浮动盈亏', s.cost && s.shares ? hideAmount(fmtStockMoney((s.price - s.cost) * s.shares, s.market, true)) : '—', INK],
+        ['更新于', shareStamp().slice(11, 16), INK],
+      ];
+    } else {
+      section = '关键价位';
+      rows = [
+        ['昨收', fmtPrice(prev), INK],
+        ['振幅', `${amp.toFixed(2)}%`, INK],
+        ['相对均价', fmtChange(avg > 0 ? (s.price - avg) / avg * 100 : 0), heroColor],
+        ['更新于', shareStamp().slice(11, 16), INK],
+      ];
+    }
   } else {
     if (!etfBoard) return;
     const b = etfBoard, verdict = buildEtfVerdict(b);
-    title = `国家队动向 · ${b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘'} · ${b.date}`;
-    hero = verdict.title; heroColor = verdict.klass === 'hot' ? '#ff8a65' : verdict.klass === 'mid' ? '#e8a33c' : INK; heroSize = 42;
+    title = `国家队动向 · ${b.state === 'trading' ? '盘中' : b.state === 'pre' ? '盘前' : '收盘'}`;
+    hero = verdict.title;
+    heroColor = verdict.klass === 'hot' ? '#ff8a65' : verdict.klass === 'mid' ? '#e8a33c' : INK;
+    heroSize = 42;
     const ratioTxt = b.ratio === null || b.ratio === undefined ? '—' : b.ratio.toFixed(2) + '×';
     boxes = [
       ['核心池成交额', hideAmount(fmtYi(b.amount) + ' 亿'), INK],
-      ['较 20 日均额', ratioTxt, '#8ab4ff'],
+      ['较20日均额', ratioTxt, ACCENT],
       ['主动净买入', hideAmount(fmtSgnYi(b.net) + ' 亿'), b.net > 0 ? UP : b.net < 0 ? DOWN : INK],
       ['加权涨跌', fmtSgnPct(b.weighted_change), (b.weighted_change || 0) >= 0 ? UP : DOWN],
     ];
-    section = '核心池放量前列';
+    section = '放量前列';
     rows = b.rows.filter(r => r.core).sort((x, y) => y.amount - x.amount).slice(0, 5)
       .map(r => [r.name, r.ratio === null || r.ratio === undefined ? '—' : r.ratio.toFixed(2) + '×', (r.ratio || 0) >= 1.35 ? UP : INK]);
   }
 
-  scText(ctx, title, 64, 220, 30, INK, '700');
-  scText(ctx, hero, 64, 310, heroSize, heroColor, '800');
-  // 指标 2×2
-  const bw = 376, bh = 104, gap = 20;
-  boxes.forEach((b, i) => scBox(ctx, 64 + (i % 2) * (bw + gap), 370 + Math.floor(i / 2) * (bh + gap), bw, bh, b[0], b[1], b[2]));
+  // 情绪贴纸（小尺寸角标，不抢数据）
+  let moodUp = false;
+  if (kind === 'quotes') {
+    moodUp = state.stocks.filter(x => x.change >= 0).length >= state.stocks.filter(x => x.change < 0).length;
+  } else if (isStock) {
+    moodUp = (state.chartStock?.change || 0) >= 0;
+  } else if (kind === 'portfolio') {
+    const dayRaw = rawText('#dayPnl').trim();
+    moodUp = !!dayRaw && !dayRaw.startsWith('-');
+  } else {
+    moodUp = (etfBoard?.weighted_change || 0) >= 0;
+  }
+  const cat = shareCatImage(moodUp);
+  if (cat.complete && cat.naturalWidth) {
+    ctx.save();
+    const halo = ctx.createRadialGradient(792, 100, 6, 792, 100, 84);
+    halo.addColorStop(0, moodUp ? 'rgba(255,71,19,.22)' : 'rgba(22,163,74,.20)');
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(792, 100, 84, 0, Math.PI * 2); ctx.fill();
+    ctx.drawImage(cat, 734, 44, 118, 118);
+    ctx.restore();
+  }
 
-  scText(ctx, section, 64, 665, 20, MUTED, '600');
+  scText(ctx, title, 56, 166, 28, INK, '700');
+  scText(ctx, hero, 56, 234, heroSize, heroColor, '800');
+
+  const boxW = 384, boxH = 92, boxGap = 16;
+  let y = 268;
+  if (isStock) {
+    drawMiniTrend(ctx, trend, 56, y, W - 112, 196, heroColor);
+    y += 212;
+  }
+  boxes.forEach((b, i) => {
+    const bx = 56 + (i % 2) * (boxW + boxGap);
+    const by = y + Math.floor(i / 2) * (boxH + boxGap);
+    ctx.fillStyle = 'rgba(255,255,255,.045)';
+    scRound(ctx, bx, by, boxW, boxH, 12); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1; ctx.stroke();
+    scText(ctx, b[0], bx + 16, by + 28, 13, MUTED, '500');
+    scText(ctx, b[1], bx + 16, by + 66, 23, b[2], '700');
+  });
+  y += boxH * 2 + boxGap + 28;
+
+  scText(ctx, section, 56, y, 16, MUTED, '600');
+  y += 18;
   ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(64, 682); ctx.lineTo(W - 64, 682); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(56, y); ctx.lineTo(W - 56, y); ctx.stroke();
+  const rowGap = isStock ? 46 : 58;
   rows.forEach((r, i) => {
-    const y = 742 + i * 76;
-    scText(ctx, r[0], 64, y, 22, INK, '600');
-    scText(ctx, r[1], W - 64, y, 24, r[2], '700', 'right');
+    const ry = y + 40 + i * rowGap;
+    scText(ctx, r[0], 56, ry, 20, INK, '600');
+    scText(ctx, r[1], W - 56, ry, 22, r[2], '700', 'right');
     if (i < rows.length - 1) {
-      ctx.strokeStyle = 'rgba(255,255,255,.05)';
-      ctx.beginPath(); ctx.moveTo(64, y + 22); ctx.lineTo(W - 64, y + 22); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,.045)';
+      ctx.beginPath(); ctx.moveTo(56, ry + 16); ctx.lineTo(W - 56, ry + 16); ctx.stroke();
     }
   });
 
-  // 页脚免责声明
   ctx.strokeStyle = 'rgba(255,255,255,.08)';
-  ctx.beginPath(); ctx.moveTo(64, 1104); ctx.lineTo(W - 64, 1104); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(56, H - 58); ctx.lineTo(W - 56, H - 58); ctx.stroke();
   const note = kind === 'etf'
     ? '※ 量价推测，不构成对任何机构当日交易的确认'
-    : '— 数据来自 Stockbar Studio，仅供参考，不构成投资建议';
-  scText(ctx, note, 64, 1142, 16, MUTED, '500');
-  scText(ctx, 'Stockbar Studio', W - 64, 1142, 16, '#8ab4ff', '600', 'right');
+    : '数据来自 Stockbar Studio · 仅供参考';
+  scText(ctx, note, 56, H - 26, 14, MUTED, '500');
+  scText(ctx, 'Stockbar Studio', W - 56, H - 26, 14, ACCENT, '600', 'right');
+}
+
+function shareContextOf(kind) {
+  if (kind === 'stock_quotes' || kind === 'stock') return 'stock';
+  if (kind === 'etf') return 'etf';
+  return 'portfolio';
+}
+function shareTitleOf(kind) {
+  if (kind === 'etf') return '分享 · 国家队动向';
+  if (kind === 'stock') return '分享 · 个股（含持仓）';
+  if (kind === 'stock_quotes') return '分享 · 个股行情';
+  if (kind === 'quotes') return '分享 · 仅行情';
+  return '分享 · 持仓快照';
+}
+function applyShareContentUI(kind) {
+  const ctx = shareContextOf(kind);
+  const contentRow = $('#shareContentRow');
+  if (contentRow) contentRow.style.display = ctx === 'etf' ? 'none' : '';
+  // 两个选项按上下文切换文案：持仓↔仅行情；个股含持仓↔个股纯行情
+  const segs = $$('#shareContentSeg .seg');
+  if (segs[0]) {
+    segs[0].dataset.value = ctx === 'stock' ? 'stock' : 'portfolio';
+    segs[0].textContent = ctx === 'stock' ? '含持仓' : '持仓';
+  }
+  if (segs[1]) {
+    segs[1].dataset.value = ctx === 'stock' ? 'stock_quotes' : 'quotes';
+    segs[1].textContent = '仅行情';
+  }
+  const activeVal = (ctx === 'stock')
+    ? (kind === 'stock' ? 'stock' : 'stock_quotes')
+    : (kind === 'quotes' ? 'quotes' : 'portfolio');
+  segs.forEach(s => s.classList.toggle('active', s.dataset.value === activeVal));
+  const privacyRow = $('#sharePrivacyRow');
+  // 纯行情卡片不含任何持仓金额，隐私打码开关无意义，自动隐藏
+  const pure = kind === 'quotes' || kind === 'stock_quotes';
+  if (privacyRow) privacyRow.style.display = pure || ctx === 'etf' ? 'none' : '';
+  const modalTitle = $('#shareModalTitle');
+  if (modalTitle) modalTitle.textContent = shareTitleOf(kind);
 }
 
 function openShareCard(kind) {
   if (kind === 'etf' && !etfBoard) { toast('ETF 看板还没加载好，稍等一下喵'); return; }
-  if (kind === 'stock' && !state.chartStock) { return; }
-  if (kind === 'stock') closeModal('chartModal');
-  shareKind = kind;
-  // 分享隐私默认跟随全局设置，但可在弹层内单独切换
+  if ((kind === 'stock' || kind === 'stock_quotes') && !state.chartStock) { return; }
+  if (kind === 'stock' || kind === 'stock_quotes') closeModal('chartModal');
+  // 个股入口默认走纯行情（不含持仓金额、无需打码）
+  shareKind = kind === 'stock' ? 'stock_quotes' : kind;
   sharePrivate = privacyHidden;
   $$('#sharePrivacySeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === (sharePrivate ? 'hide' : 'show')));
-  $('#shareModalTitle').textContent = kind === 'etf' ? '分享 · 国家队动向' : kind === 'stock' ? '分享 · 个股' : '分享 · 持仓快照';
-  drawShareCard(kind);
+  applyShareContentUI(shareKind);
+  drawShareCard(shareKind);
   openModal('shareModal');
 }
 
-$('#shareBtn')?.addEventListener('click', () => openShareCard(state.filter === 'etf' ? 'etf' : 'portfolio'));
+$('#shareBtn')?.addEventListener('click', () => openShareCard(state.filter === 'etf' ? 'etf' : 'quotes'));
 $('#sharePortfolioBtn')?.addEventListener('click', () => openShareCard('portfolio'));
 $('#shareEtfBtn')?.addEventListener('click', () => openShareCard('etf'));
 $('#shareStockBtn')?.addEventListener('click', () => openShareCard('stock'));
 $('#shareCopyTextBtn')?.addEventListener('click', () => {
   if (shareKind === 'etf') shareEtf();
   else if (shareKind === 'stock') shareStock(state.chartStock);
+  else if (shareKind === 'stock_quotes') shareStockQuote(state.chartStock);
+  else if (shareKind === 'quotes') shareQuotes();
   else sharePortfolio();
 });
+// 分享内容切换：持仓 ↔ 仅行情（含纯个股行情），隐私行随类型自动显隐
+$$('#shareContentSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const val = seg.dataset.value;
+  if (!['portfolio', 'quotes', 'stock', 'stock_quotes'].includes(val)) return;
+  shareKind = val;
+  applyShareContentUI(shareKind);
+  drawShareCard(shareKind);
+}));
 $('#shareDownloadBtn')?.addEventListener('click', () => {
   const a = document.createElement('a');
   a.download = `Stockbar-${shareKind}-${new Date().toISOString().slice(0, 10)}.png`;
@@ -1164,14 +1440,19 @@ applyPrivacy();
 // ---------- 自动刷新定时器 ----------
 let quoteTimer = null;
 let rateTimer = null;
+let lastBackendSyncAt = 0;
 let autoRefreshSec = parseInt(localStorage.getItem('sb-refresh') || '10', 10);
 
 function setupAutoRefresh(sec) {
   autoRefreshSec = sec > 0 ? sec : 10;
   localStorage.setItem('sb-refresh', String(autoRefreshSec));
   if (quoteTimer) clearInterval(quoteTimer);
-  // 行情自动刷新（静默，不弹 toast）
-  quoteTimer = setInterval(() => refreshQuotes({ silent: true }), autoRefreshSec * 1000);
+  // 桌面版优先接收后端推送的 quotes-updated（窗口隐藏也不受节流、且避免重复请求）；
+  // 若超过阈值未收到后端推送，则由前端定时器兜底静默刷新。Web 预览直接走前端定时。
+  quoteTimer = setInterval(() => {
+    if (isTauri && Date.now() - lastBackendSyncAt < autoRefreshSec * 850) return;
+    refreshQuotes({ silent: true });
+  }, autoRefreshSec * 1000);
   // 汇率每 5 分钟刷新一次（汇率变化慢，无需高频）
   if (rateTimer) clearInterval(rateTimer);
   rateTimer = setInterval(refreshRates, 5 * 60 * 1000);
@@ -1279,11 +1560,12 @@ $('#saveSettingsBtn')?.addEventListener('click', async () => {
   localStorage.setItem('sb-menubar', String(menubarOn));
   localStorage.setItem('sb-launch', String(launchOn));
   localStorage.setItem('sb-menu-symbol', fixedSymbol);
-  // 通知后端：显示开关 + 模式（固定/轮转）+ 隐私模式
+  // 通知后端：显示开关 + 模式（固定/轮转）+ 隐私模式 + 自动刷新间隔
   try {
     await api.setMenubarDisplay(menubarOn);
     await api.setMenubarMode(state.menuMode, fixedSymbol);
     await api.setMenubarPrivacy(state.menuPrivacy);
+    await api.setRefreshInterval(sec);
   } catch (e) { /* Web 预览忽略 */ }
   closeModal('settingsModal');
   toast(`设置已保存 · 每 ${sec} 秒自动刷新`);
@@ -1446,8 +1728,8 @@ document.addEventListener('keydown', e => {
     }
   }
 });
-// 首次展示提示
-setTimeout(() => toast('⌘K 搜索 · ⌘R 刷新 · ⌘V 简洁 · ⌘1-4 市场'), 1200);
+// 首次展示提示（单行精简，显示于顶部安全区不遮挡按钮）
+setTimeout(() => toast('⌘K 搜索 · ⌘R 刷新 · ⌘V 切形态'), 1200);
 
 // ---------- 持仓编辑 ----------
 let editingSymbol = null;
@@ -1549,8 +1831,23 @@ function setupTrayListeners() {
     const s = state.stocks.find(x => x.symbol === symbol);
     if (s) openChart(s);
   });
-  // 托盘菜单「刷新行情」
-  listen('tray-refresh', () => refreshQuotes({ spinBtn: true }));
+  // 后端定时或托盘静默刷新完成后推送最新行情 → 直接合入并重绘，不弹窗也不重复请求
+  listen('quotes-updated', (e) => {
+    const quotes = Array.isArray(e.payload) ? e.payload : null;
+    if (!quotes || !quotes.length) return;
+    lastBackendSyncAt = Date.now();
+    if (mergeQuotes(quotes)) {
+      renderList();
+      renderSummary();
+      refreshTime();
+      if ($('#chartModal')?.classList.contains('open') && state.chartStock) {
+        updateChartHeader(state.chartStock);
+      }
+      if (state.filter === 'etf') refreshEtf({ silent: true });
+    }
+  });
+  // 托盘菜单「刷新行情」（兼容兜底，静默刷新）
+  listen('tray-refresh', () => refreshQuotes({ silent: true }));
   // 托盘菜单「添加股票」
   listen('tray-add-stock', () => openAddModal());
   // 托盘菜单一键切换菜单栏隐私模式 → 同步前端设置 UI
@@ -1563,6 +1860,9 @@ function setupTrayListeners() {
     if (state.viewMode !== 'compact') {
       applyViewMode('compact');
       toast('已切回简洁浮窗');
+    }
+    if (Date.now() - lastBackendSyncAt > autoRefreshSec * 1000) {
+      refreshQuotes({ silent: true });
     }
   });
   // Agent 通过 HTTP API 修改持仓后，重新拉取列表并刷新界面
@@ -1613,11 +1913,12 @@ async function init() {
   refreshTime();
 
   // 还原刷新间隔 + 开关设置并启动自动刷新
-  const savedSec = localStorage.getItem('sb-refresh') || '10';
-  if ($('#refreshSelect')) $('#refreshSelect').value = savedSec;
   if ($('#launchSwitch')) $('#launchSwitch').checked = localStorage.getItem('sb-launch') === 'true';
   // 菜单栏设置还原（后端 settings.json 为准，Web 预览用 localStorage 兜底）
   const menuSettings = await api.getMenubarSettings();
+  const savedSec = Number(menuSettings?.refreshSecs) || parseInt(localStorage.getItem('sb-refresh') || '10', 10) || 10;
+  autoRefreshSec = savedSec;
+  if ($('#refreshSelect')) $('#refreshSelect').value = String(savedSec);
   const menubarOn = typeof menuSettings?.display === 'boolean'
     ? menuSettings.display
     : localStorage.getItem('sb-menubar') !== 'false';

@@ -22,6 +22,7 @@
 
 /* ---------- 深色主题（默认） ---------- */
 html[data-theme="dark"] {
+  color-scheme: dark;
   --text: #f2f4f8;
   --text-2: #9aa3b2;
   --text-3: #6b7385;
@@ -42,6 +43,7 @@ html[data-theme="dark"] {
 
 /* ---------- 浅色主题 ---------- */
 html[data-theme="light"] {
+  color-scheme: light;
   --text: #1d2330;
   --text-2: #626b7d;
   --text-3: #929aa8;
@@ -129,7 +131,10 @@ html[data-theme="light"] .glow { opacity: .35; }
 }
 
 /* ---------- 品牌栏 ---------- */
-.panel-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px; }
+.panel-header {
+  display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 14px;
+  user-select: none; -webkit-user-select: none; cursor: default;
+}
 .brand { display: flex; align-items: center; gap: 11px; }
 .brand-mark {
   width: 38px; height: 38px; border-radius: 11px;
@@ -334,7 +339,7 @@ html[data-theme="light"] .ico-sun { display: block; }
 .close-btn:hover { background: var(--card-hover); color: var(--text); }
 
 /* 图表弹层 */
-.chart-modal { max-width: 460px; }
+.chart-modal { max-width: 460px; background: var(--panel-solid); }
 .chart-code { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); font-weight: 400; margin-left: 6px; }
 .chart-price-row { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; }
 .chart-price { font-family: var(--font-mono); font-size: 26px; font-weight: 700; }
@@ -489,17 +494,25 @@ html[data-theme="light"] .ico-sun { display: block; }
 .stock-quote { position: relative; padding-right: 0; }
 .stock-row.has-position .stock-quote { padding-right: 22px; }
 
-/* Toast */
+/* Toast：置于顶部安全区，单行胶囊提示，避免遮挡底部工具栏和弹层按钮 */
 .toast {
-  position: fixed; bottom: 30px; left: 50%; z-index: 60;
-  transform: translateX(-50%) translateY(20px);
-  background: var(--panel-bg); backdrop-filter: blur(20px);
-  border: 1px solid var(--panel-border); border-radius: 10px;
-  padding: 10px 18px; font-size: 12px; font-weight: 500;
-  box-shadow: var(--shadow); opacity: 0; pointer-events: none;
-  transition: all .3s var(--ease);
+  position: fixed; top: 8px; left: 50%; z-index: 60;
+  transform: translateX(-50%) translateY(-16px);
+  background: var(--panel-solid);
+  border: 1px solid var(--panel-border); border-radius: 999px;
+  padding: 6px 14px; font-size: 11px; font-weight: 500;
+  max-width: calc(100vw - 172px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35); opacity: 0; pointer-events: none;
+  transition: all .28s var(--ease);
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* 全局细滚动条：显式透明轨道，避免 WebKit 浅色模式下出现刺眼白底粗轨 */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--track); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
+::-webkit-scrollbar-corner { background: transparent; }
 
 /* 桌面版（Tauri）：一体化设计——原生叠加标题栏 + 内容铺满 + 统一主题色。
    无假菜单栏、无壁纸、无卡片外框；红黄绿按钮浮在内容左上角。 */
@@ -514,7 +527,7 @@ html[data-env="desktop"] .panel {
   border-radius: 0; border: none; box-shadow: none;
   background: var(--panel-solid);
   display: flex; flex-direction: column;
-  padding: 38px 18px 16px; /* 顶部留出红黄绿按钮空间 */
+  padding: 36px 18px 14px; /* 顶部留出红黄绿按钮与隐形拖拽热区空间 */
   animation: none;
 }
 html[data-env="desktop"] .panel-header,
@@ -576,7 +589,7 @@ body[data-view="detail"] .toolbar { order: 3; }
 /* 用一个 wrapper 承载 header 下方的两栏，这里改为 panel 内 grid 更直接 */
 body[data-view="detail"] .panel {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: clamp(200px, 24vw, 248px) minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   grid-template-areas:
     "hdr hdr"
@@ -783,23 +796,30 @@ html[data-privacy="hidden"] [data-amount-mask] {
 }
 
 /* ---------- 分享卡片弹层 ---------- */
-.share-modal { width: min(520px, 94vw); max-height: 92vh; display: flex; flex-direction: column; }
+.share-modal {
+  width: min(460px, 92vw); max-height: calc(100vh - 28px);
+  display: flex; flex-direction: column;
+  background: var(--panel-solid);
+}
+.share-modal .modal-head { padding: 16px 20px 10px; }
 .share-card-wrap {
-  flex: 1; min-height: 0; overflow: auto; text-align: center;
-  padding: 4px 16px 10px;
+  flex: 1; min-height: 0; overflow: auto;
+  display: flex;
+  margin: 0 20px; padding: 10px 12px;
   background: var(--card-bg); border-radius: var(--radius-sm);
 }
 .share-card-wrap canvas {
-  display: block; width: 100%; height: auto; max-width: 390px; margin: 0 auto;
-  border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.3);
+  display: block; width: auto; height: auto; margin: auto;
+  max-width: 100%; max-height: min(52vh, 420px);
+  border-radius: 10px; box-shadow: 0 10px 26px rgba(0,0,0,.3);
 }
-.share-foot { display: flex; gap: 8px; }
+.share-foot { display: flex; gap: 8px; padding: 12px 20px 18px; }
 .share-foot button { flex: 1; }
 
-/* 分享弹层：独立隐私开关（不影响界面全局设置） */
+/* 分享弹层：独立内容/隐私开关（与上下边距对齐，不影响界面全局设置） */
 .share-privacy-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  margin: 10px 0 4px; padding: 0 2px;
+  margin: 8px 20px 0; padding: 0;
   font-size: 11.5px; color: var(--text-2); font-weight: 600;
 }
 .share-privacy-row .segmented { flex: none; }
@@ -811,7 +831,7 @@ html[data-env="desktop"] body { height: 100%; overflow: hidden; }
 html[data-env="desktop"] .panel { overflow: hidden; }
 html[data-env="desktop"] body[data-view="detail"] .panel {
   grid-template-rows: auto minmax(0, 1fr) auto;
-  padding: 38px 18px 16px;
+  padding: 36px 18px 14px;
 }
 html[data-env="desktop"] .content-main {
   flex: 1; min-height: 0; min-width: 0;
@@ -1000,3 +1020,38 @@ body[data-view="compact"] .stock-change { padding-right: 44px; }
   background: var(--card-bg); border: 1px dashed var(--card-border);
   text-align: center;
 }
+
+/* 分享内容选择行（与分享隐私行对齐） */
+.share-content-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 10px 20px 0; padding: 0;
+  font-size: 11.5px; color: var(--text-2); font-weight: 600;
+}
+.share-content-row .segmented { flex: none; }
+.share-content-row .seg { padding: 5px 12px; }
+
+/* 窄窗口缩放适配（如用户将简洁窗口拉窄至 360px 附近） */
+@media (max-width: 400px) {
+  html[data-env="desktop"] .panel { padding: 34px 12px 12px; }
+  .panel-header { padding: 2px 2px 10px; }
+  .header-actions { gap: 5px; }
+  .icon-btn { width: 29px; height: 29px; }
+  .summary-total { font-size: 15px; }
+  .tab { font-size: 11px; padding: 6px 2px; }
+  .er-cell b { font-size: 11px; }
+  .tool-btn { font-size: 10px; }
+}
+
+/* ---------- 持仓总览比例徽章 ---------- */
+.summary-total-wrap {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 1px; min-width: 0;
+}
+.summary-total-pct {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+  letter-spacing: -.2px; opacity: .95;
+}
+.s-pct {
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+  line-height: 14px; margin-top: 1px;
+}
+body[data-view="compact"] .s-pct { font-size: 11px; }

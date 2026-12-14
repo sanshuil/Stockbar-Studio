@@ -95,12 +95,16 @@
           <span>持仓总览</span>
           <button class="mini-share" id="sharePortfolioBtn" title="分享持仓快照">分享 ↗</button>
         </div>
-        <div class="summary-total" id="summaryTotal" data-amount>¥ 1,528,436.20</div>
+        <div class="summary-total-wrap">
+          <span class="summary-total" id="summaryTotal" data-amount>¥ 1,528,436.20</span>
+          <span class="summary-total-pct" id="totalPct">+0.00%</span>
+        </div>
       </div>
       <div class="summary-grid">
         <div class="summary-item">
           <span class="s-label">今日盈亏</span>
           <span class="s-value up" id="dayPnl" data-amount>+¥ 862.08</span>
+          <span class="s-pct" id="dayPct">+0.00%</span>
         </div>
         <div class="summary-item">
           <span class="s-label">浮动盈亏</span>
@@ -364,9 +368,16 @@
         <button class="close-btn" data-close="shareModal" aria-label="关闭">&times;</button>
       </div>
       <div class="share-card-wrap">
-        <canvas id="shareCanvas" width="900" height="1200"></canvas>
+        <canvas id="shareCanvas" width="900" height="980"></canvas>
       </div>
-      <div class="share-privacy-row">
+      <div class="share-content-row" id="shareContentRow">
+        <span>分享内容</span>
+        <div class="segmented" id="shareContentSeg">
+          <button class="seg active" data-value="portfolio" title="持仓、盈亏与主要持仓">持仓</button>
+          <button class="seg" data-value="quotes" title="仅自选股行情：名称、现价与涨跌幅，不含任何持仓信息">仅行情</button>
+        </div>
+      </div>
+      <div class="share-privacy-row" id="sharePrivacyRow">
         <span>分享隐私</span>
         <div class="segmented" id="sharePrivacySeg">
           <button class="seg active" data-value="show" title="卡片和分享文字显示金额">显示金额</button>

@@ -23,9 +23,6 @@ const MENU_QUIT: &str = "quit_app";
 /// 动态股票菜单项 id 前缀（股票 symbol 跟随其后）。
 const MENU_STOCK_PREFIX: &str = "stock:";
 
-/// 菜单栏行情自动刷新间隔（秒）。
-const MENUBAR_REFRESH_SECS: u64 = 10;
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -52,6 +49,8 @@ pub fn run() {
             commands::get_menubar_privacy,
             commands::set_hide_amount,
             commands::get_hide_amount,
+            commands::set_refresh_interval,
+            commands::get_refresh_interval,
             commands::set_window_mode,
             commands::get_etf_board,
         ])
@@ -65,9 +64,9 @@ pub fn run() {
                     show_main_window(app);
                 }
                 MENU_REFRESH => {
-                    // 通知前端刷新行情（前端监听该事件后调用真实接口）。
-                    let _ = app.emit("tray-refresh", ());
-                    show_main_window(app);
+                    // 后台静默立即刷新行情，不弹出主窗口；
+                    // 后台拉取完成后自动更新菜单栏、托盘菜单并推送到前端。
+                    app.state::<AppState>().request_menubar_refresh();
                 }
                 MENU_TOGGLE_PRIVACY => {
                     // 静默切换隐私模式，不弹出主窗口，并通知前端同步设置状态。
@@ -103,7 +102,7 @@ pub fn run() {
 /// macOS 上 `.title()` 即菜单栏中显示的文字，后台任务会通过 `set_title` 动态更新。
 /// 左键点击弹出信息菜单。Tauri 要求托盘必须有 icon，这里用 1x1 透明图占位。
 fn setup_tray(app: &mut App) -> tauri::Result<TrayIcon<Wry>> {
-    let menu = build_tray_menu(&app.app_handle(), &[], None)?;
+    let menu = build_tray_menu(&app.app_handle(), &[], None, None)?;
     // 透明占位图标在 macOS 上会导致状态项不渲染，改用模板模式的最小图标：
     // 先用应用图标创建，随后设为 template（纯轮廓、随主题变色），视觉上接近"无图标"。
     let icon = app.default_window_icon().unwrap().clone();
@@ -117,12 +116,13 @@ fn setup_tray(app: &mut App) -> tauri::Result<TrayIcon<Wry>> {
         .build(app)
 }
 
-/// 构建托盘菜单：持仓汇总（灰）→ 股票列表 → 打开面板 / 刷新 / 隐蔽模式 / 退出。
+/// 构建托盘菜单：持仓汇总（灰）→ 股票列表 → 打开面板 / 立即刷新 / 隐蔽模式 / 退出。
 /// 隐私模式或主界面「隐藏金额」开启时，汇总行自动打码；隐私模式下股票名同步脱敏为代码。
 fn build_tray_menu(
     app: &AppHandle,
     quotes: &[Quote],
     summary: Option<&str>,
+    last_updated: Option<&str>,
 ) -> tauri::Result<tauri::menu::Menu<Wry>> {
     let state = app.state::<AppState>();
     let privacy = state.menubar_privacy();
@@ -173,12 +173,17 @@ fn build_tray_menu(
         "icon" => "纯图标隐蔽：已开启 ✓",
         _ => "开启隐蔽模式",
     };
+    let refresh_secs = state.refresh_secs();
+    let refresh_label = match last_updated {
+        Some(ts) => format!("立即刷新（每 {}s 自动 · {}）", refresh_secs, ts),
+        None => format!("立即刷新（每 {}s 自动）", refresh_secs),
+    };
     let menu = builder
         .separator()
         .text(MENU_TOGGLE_PRIVACY, privacy_label)
         .text(MENU_OPEN, "打开面板")
         .text(MENU_ADD_STOCK, "添加股票")
-        .text(MENU_REFRESH, "刷新行情")
+        .text(MENU_REFRESH, refresh_label)
         .text(MENU_QUIT, "退出")
         .build()?;
     Ok(menu)
@@ -207,20 +212,24 @@ fn setup_close_to_hide(app: &App) {
     }
 }
 
-/// 启动后台定时刷新：每 10 秒拉取自选行情，同时监听设置/隐私变更信号，
-/// 变更时复用缓存行情 0 延迟重绘菜单栏标题与托盘菜单。
+/// 启动后台定时刷新：按用户设置的刷新间隔（默认 10 秒）自动拉取自选行情，
+/// 同时监听设置/隐私/手动刷新信号：
+/// - 定时到达或点击「立即刷新」时静默拉取最新行情，同步更新菜单栏、托盘菜单并推送给前端；
+/// - 隐私/模式变更时复用缓存行情 0 延迟重绘菜单栏与托盘菜单。
 ///
 /// `TrayIcon` 是 Send + Sync，且 `set_title` 内部已自动切回主线程执行，
 /// 因此可直接在 tokio 任务里调用。
 fn spawn_menubar_refresh(app: AppHandle, tray: TrayIcon<Wry>) {
     tauri::async_runtime::spawn(async move {
         // interval 首个 tick 立即完成，保证启动后菜单栏尽快出现行情。
-        let mut ticker = tokio::time::interval(Duration::from_secs(MENUBAR_REFRESH_SECS));
+        let mut current_secs = app.state::<AppState>().refresh_secs();
+        let mut ticker = tokio::time::interval(Duration::from_secs(current_secs));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let notifier = app.state::<AppState>().menubar_notifier();
-        // 记录上一次标题与缓存行情：设置/隐私切换时无需等待网络即可秒刷。
+        // 记录上一次标题、缓存行情与最后刷新时间：设置/隐私切换时无需等待网络即可秒刷。
         let mut last_text = String::new();
         let mut cached_quotes: Vec<Quote> = Vec::new();
+        let mut last_updated: Option<String> = None;
         loop {
             let from_timer = tokio::select! {
                 _ = ticker.tick() => true,
@@ -228,13 +237,34 @@ fn spawn_menubar_refresh(app: AppHandle, tray: TrayIcon<Wry>) {
             };
 
             let state = app.state::<AppState>();
-            let stocks = state.list_stocks();
+            let desired_secs = state.refresh_secs();
+            if desired_secs != current_secs {
+                current_secs = desired_secs;
+                let period = Duration::from_secs(current_secs);
+                ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            }
 
-            // 定时 tick 或尚无缓存时拉取最新行情；配置切换时直接复用缓存即时重绘。
-            let need_fetch = from_timer || cached_quotes.is_empty();
+            let forced = state.take_force_refresh();
+            let stocks = state.list_stocks();
+            let missing_any = stocks
+                .iter()
+                .any(|s| !cached_quotes.iter().any(|q| q.symbol == s.symbol));
+
+            // 定时 tick、手动立即刷新、尚无缓存或新增股票缺行情时拉取最新数据；
+            // 纯设置/隐私切换直接复用缓存 0 延迟重绘。
+            let need_fetch = from_timer || forced || cached_quotes.is_empty() || missing_any;
             if need_fetch && !stocks.is_empty() {
                 match commands::fetch_quotes(stocks.clone()).await {
-                    Ok(q) => cached_quotes = q,
+                    Ok(q) => {
+                        cached_quotes = q;
+                        last_updated = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+                        // 静默推送最新行情给前端，窗口隐藏或打开都能保持同步且避免重复请求。
+                        let _ = app.emit("quotes-updated", &cached_quotes);
+                        if forced {
+                            ticker.reset();
+                        }
+                    }
                     Err(error) => {
                         tracing::warn!("菜单栏行情刷新失败: {}", error);
                         if cached_quotes.is_empty() {
@@ -254,7 +284,12 @@ fn spawn_menubar_refresh(app: AppHandle, tray: TrayIcon<Wry>) {
             } else {
                 None
             };
-            if let Ok(new_menu) = build_tray_menu(&app, &cached_quotes, summary_label.as_deref()) {
+            if let Ok(new_menu) = build_tray_menu(
+                &app,
+                &cached_quotes,
+                summary_label.as_deref(),
+                last_updated.as_deref(),
+            ) {
                 let _ = tray.set_menu(Some(new_menu));
             }
 

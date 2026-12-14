@@ -5,13 +5,21 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
 use tracing::warn;
 
 /// 最多保留 10 份滚动备份。
 const MAX_BACKUPS: usize = 10;
+
+/// 默认自动刷新间隔（秒）。
+pub const DEFAULT_REFRESH_SECS: u64 = 10;
+
+/// 校验并钳制刷新间隔（3～300 秒）。
+pub fn normalize_refresh_secs(secs: u64) -> u64 {
+    secs.clamp(3, 300)
+}
 
 /// 持久化到本地 `settings.json` 的菜单栏与隐私偏好，保证重启后从第 0 秒即生效。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +32,8 @@ struct UiSettings {
     menubar_privacy: String,
     /// 主界面顶部「隐藏金额」开关状态，同步给托盘汇总行打码。
     hide_amount: bool,
+    /// 行情自动刷新间隔（秒），菜单栏与主界面共用。
+    refresh_secs: u64,
 }
 
 impl Default for UiSettings {
@@ -34,6 +44,7 @@ impl Default for UiSettings {
             menubar_symbol: String::new(),
             menubar_privacy: "off".to_string(),
             hide_amount: false,
+            refresh_secs: DEFAULT_REFRESH_SECS,
         }
     }
 }
@@ -62,6 +73,10 @@ pub struct AppState {
     menubar_privacy: Mutex<String>,
     /// 主界面「隐藏金额」状态（开启时托盘汇总同步打码）。
     hide_amount: AtomicBool,
+    /// 行情自动刷新间隔（秒）。
+    refresh_secs: AtomicU64,
+    /// 一次性强制拉取标记（菜单栏手动点击「立即刷新」或新增股票时置位）。
+    force_refresh: AtomicBool,
     /// 轮转模式下的当前索引。
     rotate_index: Mutex<usize>,
     /// 通知菜单栏后台任务立刻重绘（无需等待下一个定时周期）。
@@ -94,6 +109,8 @@ impl AppState {
             menubar_symbol: Mutex::new(ui.menubar_symbol),
             menubar_privacy: Mutex::new(normalize_privacy_mode(&ui.menubar_privacy)),
             hide_amount: AtomicBool::new(ui.hide_amount),
+            refresh_secs: AtomicU64::new(normalize_refresh_secs(ui.refresh_secs)),
+            force_refresh: AtomicBool::new(false),
             rotate_index: Mutex::new(0),
             menubar_notify: Arc::new(Notify::new()),
         };
@@ -113,6 +130,17 @@ impl AppState {
     /// 唤醒菜单栏后台任务立刻重绘标题与托盘菜单。
     pub fn notify_menubar(&self) {
         self.menubar_notify.notify_one();
+    }
+
+    /// 请求后台立刻强制拉取一次最新行情并更新菜单栏/托盘/前端（静默，不弹窗）。
+    pub fn request_menubar_refresh(&self) {
+        self.force_refresh.store(true, Ordering::SeqCst);
+        self.notify_menubar();
+    }
+
+    /// 消费一次性强制刷新标记。
+    pub fn take_force_refresh(&self) -> bool {
+        self.force_refresh.swap(false, Ordering::SeqCst)
     }
 
     /// 返回股票列表副本。
@@ -218,6 +246,20 @@ impl AppState {
         self.notify_menubar();
     }
 
+    /// 自动刷新间隔（秒）。
+    pub fn refresh_secs(&self) -> u64 {
+        normalize_refresh_secs(self.refresh_secs.load(Ordering::Relaxed))
+    }
+
+    /// 设置自动刷新间隔（3～300 秒）并写盘，立即通知菜单栏后台任务切换周期。
+    pub fn set_refresh_secs(&self, secs: u64) -> u64 {
+        let normalized = normalize_refresh_secs(secs);
+        self.refresh_secs.store(normalized, Ordering::Relaxed);
+        self.persist_settings();
+        self.notify_menubar();
+        normalized
+    }
+
     /// 将当前菜单栏/隐私偏好原子写入 `settings.json`。
     fn persist_settings(&self) {
         let snapshot = UiSettings {
@@ -226,6 +268,7 @@ impl AppState {
             menubar_symbol: self.menubar_symbol(),
             menubar_privacy: self.menubar_privacy(),
             hide_amount: self.hide_amount(),
+            refresh_secs: self.refresh_secs(),
         };
         if let Some(dir) = self.settings_path.parent() {
             if let Err(e) = fs::create_dir_all(dir) {
@@ -282,7 +325,7 @@ impl AppState {
         let res = self.persist(&stocks);
         drop(stocks);
         if res.is_ok() {
-            self.notify_menubar();
+            self.request_menubar_refresh();
         }
         res
     }
