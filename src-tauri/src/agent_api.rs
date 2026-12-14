@@ -234,6 +234,7 @@ fn notify_portfolio_changed(app: &AppHandle) {
 async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, serde_json::Value) {
     match path {
         "/health" => (200, json!({"ok": true, "service": "stockbar-studio"})),
+        "/api/session" | "/api/sessions" => (200, json!(crate::services::session::now_sessions())),
         "/api/stocks" => {
             let stocks = state.list_stocks();
             (200, json!({"count": stocks.len(), "stocks": stocks}))
@@ -341,7 +342,7 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
         }
         _ => (
             404,
-            json!({"error": "未找到端点", "hint": "GET /health, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/stock/detail?symbol=, /api/chart?symbol=, /api/search?q="}),
+            json!({"error": "未找到端点", "hint": "GET /health, /api/session, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/stock/detail?symbol=, /api/chart?symbol=, /api/search?q="}),
         ),
     }
 }
@@ -385,13 +386,13 @@ async fn stock_detail(
         .into_iter()
         .find(|q| q.symbol == symbol)
         .ok_or_else(|| format!("未取到 {symbol} 的行情"))?;
-    let rates = commands::fetch_rates_cached().await.unwrap_or(
-        crate::models::ExchangeRates {
+    let rates = commands::fetch_rates_cached()
+        .await
+        .unwrap_or(crate::models::ExchangeRates {
             usd_cny: 6.68,
             hkd_cny: 0.853,
             updated_at: String::new(),
-        },
-    );
+        });
     let rate = match market {
         crate::models::Market::CN => 1.0,
         crate::models::Market::HK => rates.hkd_cny,
@@ -418,7 +419,8 @@ async fn stock_detail(
     let has_position = cost > 0.0 && shares > 0.0;
     let market_value_local = quote.price * shares;
     // 日盈亏保留涨跌符号：昨收 = 现价 / (1 + 涨跌幅)，当日变动 = 现价 - 昨收
-    let day_pnl_local = quote.price * quote.change_percent / (100.0 + quote.change_percent) * shares;
+    let day_pnl_local =
+        quote.price * quote.change_percent / (100.0 + quote.change_percent) * shares;
     let float_pnl_local = (quote.price - cost) * shares;
     let position = json!({
         "has_position": has_position,
@@ -618,6 +620,11 @@ const MCP_TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{},"required":[]}"#,
     ),
     (
+        "get_market_sessions",
+        "获取 A股 / 港股 / 美股当前交易时段、是否开市与下一次常规盘开盘时间（GET /api/session 同源）",
+        r#"{"type":"object","properties":{},"required":[]}"#,
+    ),
+    (
         "get_etf_board",
         "获取宽基 ETF 看板（核心池成交额、同时点放量倍数、主动净买入，用于判断国家队动向）",
         r#"{"type":"object","properties":{},"required":[]}"#,
@@ -738,9 +745,8 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
         "get_rates" => crate::services::exchange::fetch_rates()
             .await
             .map(|r| json!(r)),
-        "get_etf_board" => crate::services::etf::fetch_board()
-            .await
-            .map(|b| json!(b)),
+        "get_market_sessions" => Ok(json!(crate::services::session::now_sessions())),
+        "get_etf_board" => crate::services::etf::fetch_board().await.map(|b| json!(b)),
         "get_stock_detail" => {
             let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
             let market = args.get("market").and_then(|v| v.as_str());
@@ -765,10 +771,7 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
                     Ok(explicit) => {
                         let market = explicit
                             .or_else(|| {
-                                stocks
-                                    .iter()
-                                    .find(|s| s.symbol == symbol)
-                                    .map(|s| s.market)
+                                stocks.iter().find(|s| s.symbol == symbol).map(|s| s.market)
                             })
                             .unwrap_or_else(|| infer_market(symbol));
                         commands::fetch_chart(symbol.to_string(), market)

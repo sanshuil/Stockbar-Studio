@@ -16,8 +16,7 @@ const MAX_RESULTS: usize = 12;
 
 /// 支持直连实时行情与分时的美股交易所代码（过滤澳股/欧股/加股等不支持的海外市场）。
 const US_EXCHANGES: &[&str] = &[
-    "NMS", "NYQ", "NGM", "NCM", "ASE", "PCX", "BTS", "NYS", "NAS", "BATS", "ARCA", "NASDAQ",
-    "NYSE",
+    "NMS", "NYQ", "NGM", "NCM", "ASE", "PCX", "BTS", "NYS", "NAS", "BATS", "ARCA", "NASDAQ", "NYSE",
 ];
 
 /// 并行查询多路搜索源并合并去重；单源超时或失败不影响其他源返回。
@@ -64,7 +63,11 @@ fn parse_sina_suggest(text: &str) -> Vec<SearchResult> {
     let Some((_, body)) = text.split_once("=\"") else {
         return Vec::new();
     };
-    let payload = body.trim().trim_end_matches(';').trim_end_matches('"').trim();
+    let payload = body
+        .trim()
+        .trim_end_matches(';')
+        .trim_end_matches('"')
+        .trim();
     if payload.is_empty() {
         return Vec::new();
     }
@@ -84,8 +87,8 @@ fn parse_sina_suggest(text: &str) -> Vec<SearchResult> {
         if raw_symbol.is_empty() {
             continue;
         }
-        let Some(market) = market_from_sina_type(type_code)
-            .or_else(|| market_from_symbol(raw_symbol))
+        let Some(market) =
+            market_from_sina_type(type_code).or_else(|| market_from_symbol(raw_symbol))
         else {
             continue;
         };
@@ -390,7 +393,10 @@ fn should_replace_name(current: &SearchResult, candidate: &SearchResult) -> bool
         Market::CN | Market::HK => !has_cjk(cur) && has_cjk(cand),
         // 美股：如果当前名字只是 ticker（如 "BUG"），替换为完整名称（如 "Global X Cybersecurity ETF"）
         Market::US => {
-            let ticker = current.symbol.strip_prefix("us_").unwrap_or(&current.symbol);
+            let ticker = current
+                .symbol
+                .strip_prefix("us_")
+                .unwrap_or(&current.symbol);
             cur.eq_ignore_ascii_case(ticker) && !cand.eq_ignore_ascii_case(ticker)
         }
     }

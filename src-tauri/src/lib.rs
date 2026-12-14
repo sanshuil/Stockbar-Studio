@@ -332,37 +332,38 @@ fn menubar_text(
     advance_rotate: bool,
 ) -> String {
     let quote_of = |stock: &Stock| quotes.iter().find(|quote| quote.symbol == stock.symbol);
+    // 按市场实际交易时段过滤：A/H 收盘或午休时不显示；美股按 23/5 时段，周末与 20:00-21:00 ET 休市。
+    let open_with_quotes: Vec<&Stock> = stocks
+        .iter()
+        .filter(|stock| crate::services::session::market_trading(stock.market))
+        .filter(|stock| quote_of(stock).is_some())
+        .collect();
     let mode = state.menubar_mode();
     let picked = if mode == "fixed" {
-        // 固定模式：优先用户指定的 symbol；未指定则第一只持仓股
+        // 固定模式：指定股票休市时保持空白，不跳到另一市场；未指定时优先当前开市的持仓股。
         let symbol = state.menubar_symbol();
         if symbol.is_empty() {
-            stocks
+            open_with_quotes
                 .iter()
-                .find(|stock| stock.cost > 0.0 && stock.shares > 0.0 && quote_of(stock).is_some())
-                .or_else(|| stocks.iter().find(|stock| quote_of(stock).is_some()))
+                .copied()
+                .find(|stock| stock.cost > 0.0 && stock.shares > 0.0)
+                .or_else(|| open_with_quotes.first().copied())
         } else {
-            stocks
+            open_with_quotes
                 .iter()
-                .find(|stock| stock.symbol == symbol && quote_of(stock).is_some())
-                .or_else(|| stocks.iter().find(|stock| quote_of(stock).is_some()))
+                .copied()
+                .find(|stock| stock.symbol == symbol)
         }
+    } else if open_with_quotes.is_empty() {
+        None
     } else {
-        // 轮转模式：每 10 秒切到下一只（仅轮转有行情的股票）
-        let with_quotes: Vec<&Stock> = stocks
-            .iter()
-            .filter(|stock| quote_of(stock).is_some())
-            .collect();
-        if with_quotes.is_empty() {
-            None
+        // 轮转模式只遍历当前开市且有行情的市场标的。
+        let idx = if advance_rotate {
+            state.next_rotate_index(open_with_quotes.len())
         } else {
-            let idx = if advance_rotate {
-                state.next_rotate_index(with_quotes.len())
-            } else {
-                state.current_rotate_index(with_quotes.len())
-            };
-            Some(with_quotes[idx])
-        }
+            state.current_rotate_index(open_with_quotes.len())
+        };
+        Some(open_with_quotes[idx])
     };
     match picked {
         Some(stock) => {

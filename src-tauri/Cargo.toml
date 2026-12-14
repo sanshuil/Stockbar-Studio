@@ -1,6 +1,6 @@
 [package]
 name = "stockbar-studio"
-version = "0.4.9"
+version = "0.5.0"
 description = "Stockbar Studio - 跨平台菜单栏股票行情面板"
 authors = ["sanshuil"]
 edition = "2021"

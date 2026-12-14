@@ -3,6 +3,7 @@
 pub mod etf;
 pub mod exchange;
 pub mod search;
+pub mod session;
 pub mod sina;
 pub mod tencent;
 pub mod yahoo;
