@@ -328,6 +328,42 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
                 Err(e) => (502, json!({"error": e})),
             }
         }
+        "/api/kline" => {
+            let symbol = query_param(query, "symbol")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if symbol.is_empty() {
+                return (
+                    400,
+                    json!({"error": "缺少 symbol 参数，如 ?symbol=us_aapl&period=day"}),
+                );
+            }
+            let explicit = match query_param(query, "market")
+                .as_deref()
+                .map(crate::models::Market::deserialize_market)
+                .transpose()
+            {
+                Ok(m) => m,
+                Err(e) => return (400, json!({"error": e})),
+            };
+            let market = explicit
+                .or_else(|| {
+                    state
+                        .list_stocks()
+                        .iter()
+                        .find(|s| s.symbol == symbol)
+                        .map(|s| s.market)
+                })
+                .unwrap_or_else(|| infer_market(&symbol));
+            let period = query_param(query, "period");
+            if let Some(Err(e)) = period.as_deref().map(crate::models::KlinePeriod::parse) {
+                return (400, json!({"error": e}));
+            }
+            match commands::fetch_kline(symbol, market, period).await {
+                Ok(series) => (200, json!(series)),
+                Err(e) => (502, json!({"error": e})),
+            }
+        }
         "/api/search" => {
             let kw = query_param(query, "q")
                 .map(|s| s.trim().to_string())
@@ -342,7 +378,7 @@ async fn route_get(path: &str, query: Option<&str>, state: &AppState) -> (u16, s
         }
         _ => (
             404,
-            json!({"error": "未找到端点", "hint": "GET /health, /api/session, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/stock/detail?symbol=, /api/chart?symbol=, /api/search?q="}),
+            json!({"error": "未找到端点", "hint": "GET /health, /api/session, /api/stocks, /api/quotes, /api/portfolio, /api/rates, /api/etf, /api/stock/detail?symbol=, /api/chart?symbol=, /api/kline?symbol=&period=, /api/search?q="}),
         ),
     }
 }
@@ -640,6 +676,11 @@ const MCP_TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{"symbol":{"type":"string","description":"股票代码，如 us_aapl、sh513130、hk03690"}},"required":["symbol"]}"#,
     ),
     (
+        "get_kline",
+        "获取个股 K 线（蜡烛）数据，含开高低收与成交量。period 可选 day/week/month/m1/m5/m15",
+        r#"{"type":"object","properties":{"symbol":{"type":"string","description":"股票代码，如 us_aapl、sh600519、hk00700"},"period":{"type":"string","enum":["day","week","month","m1","m5","m15"],"description":"K 线周期，默认 day"}},"required":["symbol"]}"#,
+    ),
+    (
         "search_stocks",
         "搜索股票（名称或代码），返回可添加的代码与市场",
         r#"{"type":"object","properties":{"q":{"type":"string","description":"搜索关键词，如 苹果、AAPL、600000"}},"required":["q"]}"#,
@@ -777,6 +818,35 @@ async fn call_tool(name: &str, args: &serde_json::Value, app: &AppHandle) -> (bo
                         commands::fetch_chart(symbol.to_string(), market)
                             .await
                             .map(|pts| json!({ "symbol": symbol, "market": market_str(market), "points": pts }))
+                    }
+                }
+            }
+        }
+        "get_kline" => {
+            let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+            if symbol.is_empty() {
+                Err("缺少 symbol 参数".into())
+            } else {
+                let explicit = args
+                    .get("market")
+                    .and_then(|v| v.as_str())
+                    .map(crate::models::Market::deserialize_market)
+                    .transpose();
+                match explicit {
+                    Err(e) => Err(e),
+                    Ok(explicit) => {
+                        let market = explicit
+                            .or_else(|| {
+                                stocks.iter().find(|s| s.symbol == symbol).map(|s| s.market)
+                            })
+                            .unwrap_or_else(|| infer_market(symbol));
+                        let period = args
+                            .get("period")
+                            .and_then(|v| v.as_str())
+                            .map(String::from);
+                        commands::fetch_kline(symbol.to_string(), market, period)
+                            .await
+                            .map(|series| json!(series))
                     }
                 }
             }

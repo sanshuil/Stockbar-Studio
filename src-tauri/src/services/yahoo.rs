@@ -9,16 +9,7 @@ const CHART_URL: &str = "https://query1.finance.yahoo.com/v8/finance/chart/";
 
 /// `symbol` 接受 `us_aapl` / `gb_aapl` / `AAPL` 等写法。
 pub async fn fetch_chart(symbol: &str) -> Result<Vec<ChartPoint>, String> {
-    let raw = symbol.trim().to_uppercase();
-    let raw = raw
-        .strip_prefix("US_")
-        .or_else(|| raw.strip_prefix("GB_"))
-        .unwrap_or(&raw);
-    // 兼容历史带交易所后缀的美股代码（如 us_rklb.oq），Yahoo 只认纯 ticker
-    let ticker = strip_exchange_suffix(raw);
-    if ticker.is_empty() {
-        return Err("股票代码不能为空".to_string());
-    }
+    let ticker = us_ticker(symbol)?;
     // includePrePost=true 才会返回盘前/盘后/夜盘分钟线（美股 23/5）
     let url = format!("{CHART_URL}{ticker}?interval=1m&range=1d&includePrePost=true");
     let bytes = http_client()?
@@ -35,6 +26,21 @@ pub async fn fetch_chart(symbol: &str) -> Result<Vec<ChartPoint>, String> {
     let json: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("解析 Yahoo 分时数据失败: {e}"))?;
     parse_chart(&json)
+}
+
+/// `us_aapl` / `gb_aapl` / `AAPL.OQ` -> `AAPL`。
+pub(crate) fn us_ticker(symbol: &str) -> Result<String, String> {
+    let raw = symbol.trim().to_uppercase();
+    let raw = raw
+        .strip_prefix("US_")
+        .or_else(|| raw.strip_prefix("GB_"))
+        .unwrap_or(&raw);
+    // 兼容历史带交易所后缀的美股代码（如 us_rklb.oq），Yahoo 只认纯 ticker
+    let ticker = strip_exchange_suffix(raw);
+    if ticker.is_empty() {
+        return Err("股票代码不能为空".to_string());
+    }
+    Ok(ticker.to_string())
 }
 
 /// 剥离 Yahoo 不识别的交易所后缀：`.OQ` / `.N` / `.AM` 等。

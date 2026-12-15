@@ -2,6 +2,7 @@
 
 pub mod etf;
 pub mod exchange;
+pub mod kline;
 pub mod search;
 pub mod session;
 pub mod sina;

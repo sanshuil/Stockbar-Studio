@@ -365,6 +365,25 @@ html[data-theme="light"] .ico-sun { display: block; }
 }
 .chart-wrap { position: relative; margin: 0 18px; height: 190px; }
 .chart-wrap canvas { width: 100%; height: 100%; display: block; }
+/* K 线模式下画布更高，容纳蜡烛 + 成交量副图 */
+.chart-wrap.kline-mode { height: 268px; }
+/* 视图切换 + 周期切换 */
+.chart-tabs {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 18px 8px;
+}
+.chart-view-seg { flex: none; }
+.chart-period-seg { flex: none; overflow-x: auto; scrollbar-width: none; }
+.chart-period-seg::-webkit-scrollbar { display: none; }
+.chart-period-seg .seg { padding: 4px 8px; font-size: 10.5px; }
+/* 分时模式下隐藏周期段（周期只对 K 线有效） */
+.chart-tabs.trend-mode .chart-period-seg { display: none; }
+/* 区间选择：仅在 K 线模式显示 */
+.chart-range { padding: 0 18px 8px; display: none; }
+.chart-tabs.trend-mode ~ .chart-range { display: none; }
+.chart-modal.kline-active .chart-range { display: block; }
+.chart-range-seg { width: 100%; }
+.chart-range-seg .seg { flex: 1; text-align: center; padding: 4px 6px; font-size: 10.5px; }
 /* K 线十字准星 */
 .chart-crosshair-v, .chart-crosshair-h {
   position: absolute; pointer-events: none; opacity: 0;

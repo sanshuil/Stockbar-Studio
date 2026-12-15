@@ -37,6 +37,7 @@ pub fn run() {
             commands::fetch_quotes,
             commands::fetch_rates,
             commands::fetch_chart,
+            commands::fetch_kline,
             commands::search_stocks,
             commands::get_summary,
             commands::get_app_version,

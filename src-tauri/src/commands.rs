@@ -1,10 +1,11 @@
 //! 暴露给前端的 Tauri commands。
 
 use crate::models::{
-    ChartPoint, EtfBoard, ExchangeRates, Market, PortfolioSummary, Quote, SearchResult, Stock,
+    ChartPoint, EtfBoard, ExchangeRates, KlinePeriod, KlineSeries, Market, PortfolioSummary, Quote,
+    SearchResult, Stock,
 };
 use crate::services::search;
-use crate::services::{etf, exchange, sina, tencent, yahoo};
+use crate::services::{etf, exchange, kline, sina, tencent, yahoo};
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -138,6 +139,22 @@ pub async fn fetch_chart(symbol: String, market: Market) -> Result<Vec<ChartPoin
         Market::CN => tencent::fetch_chart(&cn_code(&symbol)).await,
         Market::HK => tencent::fetch_chart(&hk_code(&symbol)).await,
     }
+}
+
+/// 个股 K 线（蜡烛）：period 可选 day/week/month/m1/m5/m15，默认日 K。
+#[tauri::command]
+pub async fn fetch_kline(
+    symbol: String,
+    market: Market,
+    period: Option<String>,
+) -> Result<KlineSeries, String> {
+    let period = KlinePeriod::parse(period.as_deref().unwrap_or("day"))?;
+    let code = match market {
+        Market::CN => cn_code(&symbol),
+        Market::HK => hk_code(&symbol),
+        Market::US => symbol.clone(),
+    };
+    kline::fetch_kline(&symbol, &code, market, period).await
 }
 
 #[tauri::command]

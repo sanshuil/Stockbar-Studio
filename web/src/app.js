@@ -41,6 +41,10 @@ const api = {
     if (!isTauri) return null;
     return tauriInvoke('fetch_chart', { symbol, market: market === 'cn' ? 'cn' : market === 'hk' ? 'hk' : 'us' });
   },
+  async fetchKline(symbol, market, period) {
+    if (!isTauri) return null;
+    return tauriInvoke('fetch_kline', { symbol, market: market === 'cn' ? 'cn' : market === 'hk' ? 'hk' : 'us', period });
+  },
   async searchStocks(keyword) {
     if (!isTauri) return null;
     return tauriInvoke('search_stocks', { keyword });
@@ -505,6 +509,11 @@ function putCachedChart(s, pts, isDemo) {
 function redrawChartFromCache(s) {
   const modal = $('#chartModal');
   if (!s || !modal || !modal.classList.contains('open')) return;
+  // K 线模式重绘蜡烛图，不动分时缓存
+  if (chartView === 'kline') {
+    if (chartKline && chartKline.candles && chartKline.candles.length) drawKline(chartKline, s.market);
+    return;
+  }
   const hit = getCachedChart(s);
   const pts = hit ? hit.pts : (state.chartStock === s ? state.chartPts : null);
   if (pts && pts.length) drawChart(pts, s.change >= 0, s.market);
@@ -553,12 +562,46 @@ function updateChartHeader(s) {
   updateChartAlertBtn(s);
 }
 
+// 打开新股票时先清掉上一只的曲线/统计/十字准星：美股分时要 1 秒多，
+// 否则这段时间会看到别的股票的旧图和旧价位，感觉「卡卡的」。
+function resetChartCanvas(message) {
+  const canvas = $('#chartCanvas');
+  if (!canvas) return;
+  canvas._pts = null;
+  canvas._candles = null;
+  canvas._mode = chartView;
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  if (message) {
+    ctx.fillStyle = 'rgba(154,163,178,.85)';
+    ctx.font = '13px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(message, w / 2, h / 2);
+    ctx.textAlign = 'left';
+  }
+  ['#crossV', '#crossH'].forEach(sel => { const el = $(sel); if (el) el.style.opacity = '0'; });
+  const tip = $('#chartTooltip');
+  if (tip) tip.style.opacity = '0';
+  const stats = $('#chartStats');
+  if (stats) stats.innerHTML = '';
+}
+
 async function openChart(s) {
   state.chartStock = s;
   state.chartPts = [];
   state.chartStats = null;
+  chartKline = null;
+  chartKlineAll = null;
   openModal('chartModal');
   updateChartHeader(s);
+  applyChartViewUI();
+  // 有缓存就静默清空（马上重绘），没缓存才显示加载提示
+  resetChartCanvas(getCachedChart(s) ? '' : '分时加载中…');
   applyPrivacy();
 
   // 临时搜索预览的股票尚未加入自选：并行拉取一次实时行情，不写入自选列表
@@ -618,16 +661,20 @@ async function openChart(s) {
   state.chartPts = pts;
   const effChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
   drawChart(pts, effChange >= 0, s.market);
+  renderTrendStats(s, pts);
+  const demoTip = $('#chartDemoTip');
+  if (demoTip) demoTip.toggleAttribute('hidden', !isDemo);
+  applyPrivacy();
+}
 
+// 分时底部统计：今开 / 最高 / 最低 / 均价。
+function renderTrendStats(s, pts) {
+  if (!s || !pts || !pts.length) return;
   const prices = pts.map(p => p.price);
   const rawHigh = Math.max(...prices), rawLow = Math.min(...prices), rawOpen = pts[0].price;
-  const effectiveChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
+  const effChange = (s.session_change !== null && s.session_change !== undefined) ? s.session_change : s.change;
   // 昨收须按常规盘涨跌幅反推（盘外涨跌对应的是盘外价，不是常规收盘价）
   const prevRaw = s.change > -100 ? s.price / (1 + s.change / 100) : s.price;
-  const high = fmtPrice(rawHigh);
-  const low = fmtPrice(rawLow);
-  const open = fmtPrice(rawOpen);
-  const avgLast = fmtPrice(pts[pts.length - 1].avg);
   const amplitude = prevRaw > 0 ? (rawHigh - rawLow) / prevRaw * 100 : 0;
   state.chartStats = {
     open: rawOpen, high: rawHigh, low: rawLow,
@@ -635,13 +682,10 @@ async function openChart(s) {
   };
   const chgColor = pnlClass(effChange);
   $('#chartStats').innerHTML = `
-    <div class="chart-stat"><span class="cs-label">今开</span><span class="cs-value">${open}</span></div>
-    <div class="chart-stat"><span class="cs-label">最高</span><span class="cs-value ${chgColor}">${high}</span></div>
-    <div class="chart-stat"><span class="cs-label">最低</span><span class="cs-value ${pnlClass(-1)}">${low}</span></div>
-    <div class="chart-stat"><span class="cs-label">均价</span><span class="cs-value">${avgLast}</span></div>`;
-  const demoTip = $('#chartDemoTip');
-  if (demoTip) demoTip.toggleAttribute('hidden', !isDemo);
-  applyPrivacy();
+    <div class="chart-stat"><span class="cs-label">今开</span><span class="cs-value">${fmtPrice(rawOpen)}</span></div>
+    <div class="chart-stat"><span class="cs-label">最高</span><span class="cs-value ${chgColor}">${fmtPrice(rawHigh)}</span></div>
+    <div class="chart-stat"><span class="cs-label">最低</span><span class="cs-value ${pnlClass(-1)}">${fmtPrice(rawLow)}</span></div>
+    <div class="chart-stat"><span class="cs-label">均价</span><span class="cs-value">${fmtPrice(pts[pts.length - 1].avg)}</span></div>`;
 }
 
 function drawChart(pts, up, market) {
@@ -731,17 +775,311 @@ function drawChart(pts, up, market) {
   ctx.globalAlpha = 1;
 
   canvas._pts = pts; canvas._x = x; canvas._y = y;
+  canvas._mode = 'trend';
 }
+
+// K 线视图状态：'trend'（分时） / 'kline'（蜡烛），以及当前周期
+let chartView = 'trend';
+let chartPeriod = 'day';
+let chartKline = null;      // 当前 K 线序列（已按区间裁剪）
+let chartKlineAll = null;   // 数据源返回的完整 K 线（用于切区间秒切）
+let chartRange = '60';      // 显示区间：30 / 60 / 120 / all
+let chartKlineLoading = false;
+
+// K 线周期中文名
+const KLINE_PERIOD_LABEL = {
+  m1: '1 分钟', m5: '5 分钟', m15: '15 分钟',
+  day: '日 K', week: '周 K', month: '月 K',
+};
+
+// 切换视图 / 周期后的 UI 状态：分时模式隐藏周期段，K 线模式加高画布。
+function applyChartViewUI() {
+  const tabs = $('#chartTabs');
+  const wrap = $('#chartWrap');
+  const modal = $('.chart-modal');
+  const isKline = chartView === 'kline';
+  if (tabs) tabs.classList.toggle('trend-mode', !isKline);
+  if (wrap) wrap.classList.toggle('kline-mode', isKline);
+  if (modal) modal.classList.toggle('kline-active', isKline);
+  $$('#chartViewSeg .seg').forEach(seg => seg.classList.toggle('active', seg.dataset.value === chartView));
+  $$('#chartPeriodSeg .seg').forEach(seg => seg.classList.toggle('active', seg.dataset.value === chartPeriod));
+  $$('#chartRangeSeg .seg').forEach(seg => seg.classList.toggle('active', seg.dataset.value === chartRange));
+}
+
+// 按区间裁剪 K 线并重算统计（区间涨跌以裁剪后第一根开盘价为基准）。
+function sliceKline(series, range) {
+  if (!series || !series.candles) return series;
+  const candles = range === 'all'
+    ? series.candles
+    : series.candles.slice(-Math.max(1, parseInt(range, 10) || 60));
+  if (!candles.length) return { ...series, candles: [] };
+  const base = candles[0].open || 0;
+  const last = candles[candles.length - 1].close || 0;
+  const high = Math.max(...candles.map(c => c.high));
+  const low = Math.min(...candles.map(c => c.low));
+  const volume = candles.reduce((sum, c) => sum + (c.volume || 0), 0);
+  return {
+    ...series,
+    candles,
+    base_price: base,
+    change_percent: base > 0 ? (last - base) / base * 100 : 0,
+    high, low, volume,
+  };
+}
+
+// 加载 K 线（蜡烛）数据并绘制。
+async function loadKline(s, period) {
+  chartPeriod = period;
+  applyChartViewUI();
+  if (!s) return;
+  chartKlineLoading = true;
+  resetChartCanvas('K 线加载中…');
+  try {
+    const series = await api.fetchKline(s.symbol, s.market, period);
+    chartKlineLoading = false;
+    // 数据总是先存：分享卡里的 K 线也需要它（此时图表视图可能是 trend）。
+    if (!series || !series.candles || !series.candles.length) {
+      chartKlineAll = null;
+      chartKline = null;
+      if (state.chartStock === s && chartView === 'kline') {
+        resetChartCanvas('暂无 K 线数据');
+        $('#chartStats').innerHTML = '';
+      }
+      return;
+    }
+    chartKlineAll = series;
+    chartKline = sliceKline(series, chartRange);
+    // 期间用户可能已经切走股票或换了周期，就不要覆盖当前画面
+    if (state.chartStock !== s || chartPeriod !== period) return;
+    if (chartView === 'kline') {
+      drawKline(chartKline, s.market);
+      renderKlineStats(chartKline);
+    }
+  } catch (e) {
+    chartKlineLoading = false;
+    if (state.chartStock === s && chartView === 'kline') {
+      resetChartCanvas('K 线加载失败');
+      $('#chartStats').innerHTML = '';
+    }
+  }
+}
+
+// K 线底部统计：区间涨跌 + 最高最低 + 成交量。
+function renderKlineStats(series) {
+  const stats = $('#chartStats');
+  if (!stats) return;
+  const chg = series.change_percent || 0;
+  const cls = chg >= 0 ? pnlClass(1) : pnlClass(-1);
+  stats.innerHTML = `
+    <div class="chart-stat"><span class="cs-label">区间涨跌</span><span class="cs-value ${cls}">${fmtChange(chg)}</span></div>
+    <div class="chart-stat"><span class="cs-label">最高</span><span class="cs-value ${pnlClass(1)}">${fmtPrice(series.high)}</span></div>
+    <div class="chart-stat"><span class="cs-label">最低</span><span class="cs-value ${pnlClass(-1)}">${fmtPrice(series.low)}</span></div>
+    <div class="chart-stat"><span class="cs-label">成交量</span><span class="cs-value">${formatVolume(series.volume)}</span></div>`;
+}
+
+// 成交量可读化：万股 / 亿股。
+function formatVolume(v) {
+  const value = Number(v) || 0;
+  if (!value) return '—';
+  if (value >= 1e8) return (value / 1e8).toFixed(2) + ' 亿';
+  if (value >= 1e4) return (value / 1e4).toFixed(2) + ' 万';
+  return Math.round(value).toLocaleString();
+}
+
+// ---------- K 线（蜡烛）渲染 ----------
+// 布局：上方 72% 为主图（蜡烛 + 网格 + 基准线），下方 28% 为成交量副图。
+const KLINE_VOL_RATIO = 0.26;
+const KLINE_AXIS_W = 44;
+
+function drawKline(series, market) {
+  const canvas = $('#chartCanvas');
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const candles = series.candles || [];
+  if (!candles.length) return;
+
+  const root = getComputedStyle(document.documentElement);
+  const upColor = root.getPropertyValue('--up').trim() || '#ff5b5b';
+  const downColor = root.getPropertyValue('--down').trim() || '#16a34a';
+  const divider = root.getPropertyValue('--divider').trim() || 'rgba(154,163,178,.12)';
+  const text3 = root.getPropertyValue('--text-3').trim() || '#8b94a8';
+
+  const plotW = Math.max(40, w - KLINE_AXIS_W);
+  const volH = Math.round(h * KLINE_VOL_RATIO);
+  const gap = 8;
+  const mainH = h - volH - gap;
+
+  // 价格轴：留 14% 上下留白，避免蜡烛贴边
+  let rawHigh = -Infinity, rawLow = Infinity;
+  candles.forEach(c => {
+    if (c.high > rawHigh) rawHigh = c.high;
+    if (c.low < rawLow) rawLow = c.low;
+  });
+  const span = Math.max(rawHigh - rawLow, rawHigh * 0.004, 0.002);
+  const pad = span * 0.14;
+  const min = rawLow - pad, max = rawHigh + pad;
+  const y = v => mainH - (v - min) / (max - min) * mainH;
+
+  const step = plotW / candles.length;
+  const bodyW = Math.max(1.5, Math.min(9, step * 0.62));
+  const cx = i => i * step + step / 2;
+
+  // 成交量上限
+  let maxVol = 0;
+  candles.forEach(c => { if (c.volume > maxVol) maxVol = c.volume; });
+  const volBase = h;
+  const volY = v => maxVol > 0 ? volBase - (v / maxVol) * volH : volBase;
+
+  // 网格 + 右侧价格刻度
+  ctx.font = '9.5px -apple-system, sans-serif';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i <= 3; i++) {
+    const gy = mainH / 3 * i;
+    ctx.strokeStyle = divider;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(plotW, gy); ctx.stroke();
+    const price = max - (max - min) * (i / 3);
+    ctx.fillStyle = text3;
+    ctx.textAlign = 'left';
+    ctx.fillText(fmtPrice(price), plotW + 5, gy);
+  }
+
+  // 基准线（区间首根开盘价）：虚线提示区间涨跌参照
+  if (series.base_price > 0 && series.base_price >= min && series.base_price <= max) {
+    const by = y(series.base_price);
+    ctx.strokeStyle = 'rgba(154,163,178,.55)';
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, by); ctx.lineTo(plotW, by); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 成交量柱（先画，压在主图下方）
+  candles.forEach((c, i) => {
+    const rising = c.close >= c.open;
+    ctx.fillStyle = rising ? upColor : downColor;
+    ctx.globalAlpha = 0.55;
+    const vy = volY(c.volume);
+    ctx.fillRect(cx(i) - bodyW / 2, vy, bodyW, volBase - vy);
+  });
+  ctx.globalAlpha = 1;
+
+  // 蜡烛：影线 + 实体
+  candles.forEach((c, i) => {
+    const rising = c.close >= c.open;
+    const color = rising ? upColor : downColor;
+    const x0 = cx(i);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x0) + 0.5, y(c.high));
+    ctx.lineTo(Math.round(x0) + 0.5, y(c.low));
+    ctx.stroke();
+    const top = y(Math.max(c.open, c.close));
+    const bodyH = Math.max(1, Math.abs(y(c.open) - y(c.close)));
+    ctx.fillStyle = color;
+    // 涨用空心、跌用实心是 A 股习惯；这里统一实心，避免小尺寸下看糊
+    ctx.fillRect(x0 - bodyW / 2, top, bodyW, bodyH);
+  });
+
+  // 底部时间刻度：最多 4 个，避免拥挤
+  ctx.font = '9.5px -apple-system, sans-serif';
+  ctx.fillStyle = text3;
+  ctx.textAlign = 'center';
+  const tickCount = Math.min(4, candles.length);
+  for (let i = 0; i < tickCount; i++) {
+    const idx = Math.round(i * (candles.length - 1) / Math.max(1, tickCount - 1));
+    const label = candles[idx].label;
+    const x0 = Math.min(plotW - 22, Math.max(18, cx(idx)));
+    ctx.fillText(label, x0, h - 5);
+  }
+
+  canvas._mode = 'kline';
+  canvas._candles = candles;
+  canvas._plotW = plotW;
+  canvas._step = step;
+  canvas._mainH = mainH;
+  canvas._y = y;
+}
+
+// 视图切换：分时 ↔ K 线
+$$('#chartViewSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const val = seg.dataset.value;
+  if (val !== 'trend' && val !== 'kline') return;
+  chartView = val;
+  applyChartViewUI();
+  // K 线不依赖演示数据，隐藏分时「演示曲线」提示
+  const demoTip = $('#chartDemoTip');
+  if (demoTip && val === 'kline') demoTip.setAttribute('hidden', '');
+  const s = state.chartStock;
+  if (chartView === 'kline') {
+    loadKline(s, chartPeriod);
+  } else {
+    // 回到分时：用缓存重绘，避免再等一次后端
+    resetChartCanvas('');
+    const hit = getCachedChart(s);
+    if (hit && hit.pts && hit.pts.length) {
+      drawChart(hit.pts, (s?.change || 0) >= 0, s?.market);
+      renderTrendStats(s, hit.pts);
+    } else if (s) {
+      openChart(s);
+    }
+  }
+}));
+
+// 周期切换：仅 K 线模式有效
+$$('#chartPeriodSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const val = seg.dataset.value;
+  if (!['m5', 'm15', 'day', 'week', 'month'].includes(val)) return;
+  if (chartView !== 'kline') return;
+  loadKline(state.chartStock, val);
+}));
+
+// 区间切换：用已拉回的完整数据即时裁剪，不重新请求网络
+$$('#chartRangeSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const val = seg.dataset.value;
+  if (!['30', '60', '120', 'all'].includes(val)) return;
+  if (chartView !== 'kline') return;
+  chartRange = val;
+  applyChartViewUI();
+  if (!chartKlineAll) return;
+  chartKline = sliceKline(chartKlineAll, chartRange);
+  drawKline(chartKline, state.chartStock?.market);
+  renderKlineStats(chartKline);
+}));
 
 // 图表 tooltip
 $('#chartCanvas')?.addEventListener('mousemove', (e) => {
   const canvas = $('#chartCanvas');
-  if (!canvas._pts) return;
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left;
+  const tip = $('#chartTooltip');
+  const crossV = $('#crossV'), crossH = $('#crossH');
+  if (canvas._mode === 'kline' && canvas._candles) {
+    const candles = canvas._candles;
+    const idx = Math.max(0, Math.min(candles.length - 1, Math.floor(mx / canvas._step)));
+    const c = candles[idx];
+    const rising = c.close >= c.open;
+    const cls = rising ? 'up' : 'down';
+    const mask = privacyHidden ? '••••' : '';
+    tip.textContent = `${c.label}  开 ${mask || fmtPrice(c.open)}  高 ${mask || fmtPrice(c.high)}  低 ${mask || fmtPrice(c.low)}  收 ${mask || fmtPrice(c.close)}`;
+    tip.style.left = Math.min(rect.width - 200, Math.max(0, mx + 10)) + 'px';
+    tip.style.top = '8px';
+    tip.style.opacity = '1';
+    const x0 = idx * canvas._step + canvas._step / 2;
+    if (crossV) { crossV.style.left = x0 + 'px'; crossV.style.opacity = '1'; }
+    if (crossH) { crossH.style.opacity = '0'; }
+    return;
+  }
+  if (!canvas._pts) return;
   const i = Math.max(0, Math.min(canvas._pts.length - 1, Math.round(mx / rect.width * (canvas._pts.length - 1))));
   const p = canvas._pts[i];
-  const tip = $('#chartTooltip');
   const timeLabel = p.time || '--:--';
   tip.textContent = privacyHidden
     ? `${timeLabel}  价 ••••  均 ••••`
@@ -750,7 +1088,6 @@ $('#chartCanvas')?.addEventListener('mousemove', (e) => {
   tip.style.top = '8px';
   tip.style.opacity = '1';
   // 十字准星：竖线跟随鼠标 X，横线跟随价格 Y
-  const crossV = $('#crossV'), crossH = $('#crossH');
   if (crossV) { crossV.style.left = mx + 'px'; crossV.style.opacity = '1'; }
   if (crossH) { crossH.style.top = canvas._y(p.price) + 'px'; crossH.style.opacity = '1'; }
 });
@@ -1383,9 +1720,9 @@ function setPrivacy(hidden) {
 }
 $('#privacyToggle')?.addEventListener('click', () => setPrivacy(!privacyHidden));
 
-// ---------- 桌面版窗口拖拽（隐形原生体验） ----------
-// 顶部原生标题栏带（0–38px）以及品牌栏空白区域直接支持按住拖动窗口，无需丑陋的显式抓手条；
-// 交互按钮/输入控件全部排除，避免误触。
+// ---------- 桌面版窗口拖拽 ----------
+// 原生标题栏那排（红黄绿按钮右侧空白）由 macOS 原生层处理（hiddenTitle=false）。
+// 品牌栏空白区由此 handler 处理，交互按钮排除。
 (function setupWindowDrag() {
   if (!isTauri) return;
   const startDrag = () => {
@@ -1395,11 +1732,9 @@ $('#privacyToggle')?.addEventListener('click', () => setPrivacy(!privacyHidden))
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0) return;
     if (e.target.closest(NO_DRAG_SEL)) return;
-    const inTopZone = e.clientY <= 38;
     const modalOpen = !!document.querySelector('.modal-backdrop.open');
     const inHeader = !modalOpen && !!e.target.closest('.panel-header');
-    if (!inTopZone && !inHeader) return;
-    e.preventDefault();
+    if (!inHeader) return;
     startDrag();
   });
 })();
@@ -1446,15 +1781,24 @@ async function finishShare(text) {
 
 async function sharePortfolio() {
   const mv = rawText('#summaryTotal'), day = rawText('#dayPnl'), flt = rawText('#floatPnl');
-  const held = state.stocks
-    .filter(x => x.cost && x.shares)
-    .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
-    .slice(0, 3)
-    .map(x => `· ${x.name} ${fmtChange(x.change)}${privacyHidden ? '' : '  ' + fmtStockMoney((x.price - x.cost) * x.shares, x.market, true)}`);
+  const heldAll = state.stocks.filter(x => x.cost && x.shares);
+  // 关掉「持仓个股」时连名称都不出现，避免文字里漏出交易标的
+  const held = shareShowHoldings
+    ? heldAll
+      .slice()
+      .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
+      .slice(0, 3)
+      .map(x => `· ${x.name} ${fmtChange(x.change)}${privacyHidden ? '' : '  ' + fmtStockMoney((x.price - x.cost) * x.shares, x.market, true)}`)
+    : [];
+  const head = shareShowDay
+    ? `总市值 ${hideAmount(mv)} ｜ 今日 ${hideAmount(day)} ｜ 浮盈 ${hideAmount(flt)}`
+    : `总市值 ${hideAmount(mv)} ｜ 浮盈 ${hideAmount(flt)}`;
   const lines = [
     `【Stockbar Studio · 持仓快照 ${shareStamp()}】`,
-    `总市值 ${hideAmount(mv)} ｜ 今日 ${hideAmount(day)} ｜ 浮盈 ${hideAmount(flt)}`,
-    ...(held.length ? ['主要持仓：', ...held] : []),
+    head,
+    ...(shareShowHoldings
+      ? (held.length ? ['主要持仓：', ...held] : [])
+      : [`持仓概览：共 ${heldAll.length} 只`]),
     '— 数据来自 Stockbar Studio，仅供参考，不构成投资建议',
   ];
   await finishShare(lines.join('\n'));
@@ -1480,6 +1824,19 @@ async function shareStockQuote(s) {
     `【Stockbar Studio · 个股行情 ${shareStamp()}】`,
     `${s.name}（${s.symbol}）  ${MARKET_LABEL[s.market] || s.market}`,
     `现价 ${fmtPrice(s.price)}  涨跌幅 ${fmtChange(s.change)}`,
+    '— 行情仅供参考，不构成投资建议',
+  ];
+  await finishShare(lines.join('\n'));
+}
+
+// 分享 K 线：文字版只给区间涨跌与关键价位，不泄露持仓
+async function shareKline(s, series) {
+  if (!s || !series) return;
+  const chg = series.change_percent || 0;
+  const lines = [
+    `【Stockbar Studio · K线 ${shareStamp()}】`,
+    `${s.name}（${s.symbol}）  ${KLINE_PERIOD_LABEL[chartPeriod] || chartPeriod} · ${chartRange === 'all' ? '全部区间' : '近 ' + chartRange + ' 根'}`,
+    `区间涨跌 ${fmtChange(chg)}  最高 ${fmtPrice(series.high)}  最低 ${fmtPrice(series.low)}`,
     '— 行情仅供参考，不构成投资建议',
   ];
   await finishShare(lines.join('\n'));
@@ -1528,6 +1885,10 @@ async function shareEtf() {
 // ---------- 分享卡片：Canvas 绘制成 PNG（参考开源 share-card 的排版思路：
 // 品牌头 → 主视觉数字 → 指标格 → 明细行 → 免责声明），一键复制图片或保存 ----------
 let shareKind = 'quotes'; // 默认分享仅行情：不含任何持仓与金额，也不需要打码
+// 持仓分享的自定义项：分别控制「当日盈亏」与「持仓个股」，与金额打码互不影响
+let shareShowDay = true;
+let shareShowHoldings = true;
+
 
 // 分享卡片猫咪贴纸：涨用狂喜猫、跌用崩溃猫（用户提供的贴纸，单帧 GIF 保留透明背景）
 const shareCats = {};
@@ -1613,12 +1974,70 @@ function drawMiniTrend(ctx, pts, x, y, w, h, color) {
   scText(ctx, pts[pts.length - 1].time || '--:--', right, y + h - 10, 12, '#8b94a8', '500', 'right');
 }
 
+// 分享卡里的迷你 K 线：蜡烛主图 + 成交量副图。
+function drawMiniKline(ctx, series, x, y, w, h, upColor, downColor) {
+  ctx.fillStyle = 'rgba(255,255,255,.035)';
+  scRound(ctx, x, y, w, h, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1; ctx.stroke();
+  const candles = (series && series.candles) || [];
+  const label = KLINE_PERIOD_LABEL[chartPeriod] || chartPeriod;
+  scText(ctx, `${label} · ${candles.length} 根`, x + 18, y + 26, 14, '#8b94a8', '600');
+  if (candles.length < 2) return;
+
+  const left = x + 18, right = x + w - 18;
+  const top = y + 44, bottom = y + h - 46;
+  const volBottom = y + h - 16, volH = 28;
+  let rawHigh = -Infinity, rawLow = Infinity, maxVol = 0;
+  candles.forEach(c => {
+    if (c.high > rawHigh) rawHigh = c.high;
+    if (c.low < rawLow) rawLow = c.low;
+    if (c.volume > maxVol) maxVol = c.volume;
+  });
+  const span = Math.max(rawHigh - rawLow, rawHigh * 0.004, 0.002);
+  const pad = span * 0.12;
+  const min = rawLow - pad, max = rawHigh + pad;
+  const py = v => bottom - (v - min) / (max - min) * (bottom - top);
+  const step = (right - left) / candles.length;
+  const bw = Math.max(1.6, Math.min(9, step * 0.6));
+  const cx = i => left + step * i + step / 2;
+
+  // 网格
+  ctx.strokeStyle = 'rgba(255,255,255,.045)'; ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    const gy = top + (bottom - top) * i / 4;
+    ctx.beginPath(); ctx.moveTo(left, gy); ctx.lineTo(right, gy); ctx.stroke();
+  }
+  // 成交量柱
+  candles.forEach((c, i) => {
+    const rising = c.close >= c.open;
+    ctx.fillStyle = rising ? upColor : downColor;
+    ctx.globalAlpha = 0.5;
+    const vh = maxVol > 0 ? (c.volume / maxVol) * volH : 0;
+    ctx.fillRect(cx(i) - bw / 2, volBottom - vh, bw, vh);
+  });
+  ctx.globalAlpha = 1;
+  // 蜡烛
+  candles.forEach((c, i) => {
+    const rising = c.close >= c.open;
+    const color = rising ? upColor : downColor;
+    const px = Math.round(cx(i)) + 0.5;
+    ctx.strokeStyle = color; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, py(c.high)); ctx.lineTo(px, py(c.low)); ctx.stroke();
+    const bh = Math.max(1.2, Math.abs(py(c.open) - py(c.close)));
+    ctx.fillStyle = color;
+    ctx.fillRect(px - bw / 2, py(Math.max(c.open, c.close)), bw, bh);
+  });
+  // 时间标签
+  scText(ctx, candles[0].label, left, y + h - 8, 11, '#8b94a8', '500');
+  scText(ctx, candles[candles.length - 1].label, right, y + h - 8, 11, '#8b94a8', '500', 'right');
+}
+
 function drawShareCard(kind) {
   const canvas = $('#shareCanvas');
   const ctx = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
   const INK = '#f2f4f8', MUTED = '#8b94a8', UP = '#ff5b5b', DOWN = '#16a34a', ACCENT = '#8ab4ff';
-  const isStock = kind === 'stock' || kind === 'stock_quotes';
+  const isStock = kind === 'stock' || kind === 'stock_quotes' || kind === 'kline';
 
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, '#1b2030'); bg.addColorStop(1, '#0e1220');
@@ -1641,23 +2060,70 @@ function drawShareCard(kind) {
   ctx.beginPath(); ctx.moveTo(56, 106); ctx.lineTo(W - 56, 106); ctx.stroke();
 
   let title = '', subtitle = '', subnote = '', hero = '', heroColor = INK, heroSize = 48;
-  let boxes = [], section = '', rows = [], trend = null;
+  let boxes = [], section = '', rows = [], trend = null, kline = null;
 
   if (kind === 'portfolio') {
     title = '持仓总览';
     hero = hideAmount(rawText('#summaryTotal'));
-    const day = hideAmount(rawText('#dayPnl')), flt = hideAmount(rawText('#floatPnl'));
+    const flt = hideAmount(rawText('#floatPnl'));
     const rateRaw = rawText('#detailRate');
-    boxes = [
-      ['今日盈亏', day, day.includes('-') ? DOWN : UP],
+    const held = state.stocks.filter(s => s.cost && s.shares)
+      .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market));
+    // 「当日盈亏」可选：关掉后指标格剩 3 个，改三列排布
+    boxes = [];
+    if (shareShowDay) {
+      const day = hideAmount(rawText('#dayPnl'));
+      boxes.push(['今日盈亏', day, day.includes('-') ? DOWN : UP]);
+    }
+    boxes.push(
       ['浮动盈亏', flt, flt.includes('-') ? DOWN : UP],
       ['持仓市值', hideAmount(rawText('#marketValue')), INK],
       ['收益率', rateRaw, rateRaw.includes('-') ? DOWN : UP],
+    );
+    // 「持仓个股」可选：关掉后只给只数与市场分布，不出现名称、代码与单只涨跌
+    if (shareShowHoldings) {
+      section = '主要持仓';
+      rows = held.length
+        ? held.slice(0, 5).map(s => [s.name, fmtChange(s.change), pnlClass(s.change) === 'up' ? UP : DOWN])
+        : [['暂无持仓', '—', INK]];
+    } else {
+      section = '持仓概览';
+      const counts = {};
+      held.forEach(s => { counts[s.market] = (counts[s.market] || 0) + 1; });
+      const dist = [['cn', 'A股'], ['hk', '港股'], ['us', '美股']]
+        .filter(([market]) => counts[market])
+        .map(([market, label]) => `${label} ${counts[market]}`)
+        .join(' · ') || '—';
+      rows = [
+        ['持仓只数', `${held.length} 只`, INK],
+        ['市场分布', dist, INK],
+      ];
+    }
+  } else if (kind === 'kline') {
+    const s = state.chartStock;
+    const series = chartKline;
+    if (!s || !series || !series.candles || !series.candles.length) return;
+    const chg = series.change_percent || 0;
+    title = `${s.name}（${s.symbol}）`;
+    hero = fmtChange(chg);
+    heroColor = chg >= 0 ? UP : DOWN;
+    heroSize = 44;
+    subtitle = `${KLINE_PERIOD_LABEL[chartPeriod] || chartPeriod} · ${chartRange === 'all' ? '全部' : '近' + chartRange + '根'} · ${series.candles.length} 根`;
+    boxes = [
+      ['区间最高', fmtPrice(series.high), UP],
+      ['区间最低', fmtPrice(series.low), DOWN],
+      ['现价', hideAmount(fmtPrice(s.price)), INK],
+      ['区间涨跌', fmtChange(chg), chg >= 0 ? UP : DOWN],
     ];
-    section = '主要持仓';
-    rows = state.stocks.filter(s => s.cost && s.shares)
-      .sort((a, b) => toCNY(b.price * b.shares, b.market) - toCNY(a.price * a.shares, a.market))
-      .slice(0, 5).map(s => [s.name, fmtChange(s.change), pnlClass(s.change) === 'up' ? UP : DOWN]);
+    // 卡片下方列最近 3 根：主标题日期 + 收盘价，小字副标题开高低
+    section = '最近 K 线';
+    rows = series.candles.slice(-3).reverse().map(c => [
+      c.label,
+      fmtPrice(c.close),
+      c.close >= c.open ? UP : DOWN,
+      `开 ${fmtPrice(c.open)}  高 ${fmtPrice(c.high)}  低 ${fmtPrice(c.low)}`,
+    ]);
+    kline = series;
   } else if (kind === 'quotes') {
     title = '市场一览';
     const list = state.stocks.slice().sort((a, b) => b.change - a.change);
@@ -1743,10 +2209,13 @@ function drawShareCard(kind) {
   if (kind === 'quotes') {
     moodUp = state.stocks.filter(x => x.change >= 0).length >= state.stocks.filter(x => x.change < 0).length;
   } else if (isStock) {
-    moodUp = (state.chartStock?.change || 0) >= 0;
+    moodUp = kind === 'kline'
+      ? (chartKline?.change_percent || 0) >= 0
+      : (state.chartStock?.change || 0) >= 0;
   } else if (kind === 'portfolio') {
-    const dayRaw = rawText('#dayPnl').trim();
-    moodUp = !!dayRaw && !dayRaw.startsWith('-');
+    // 隐藏当日盈亏时，贴纸情绪改看浮动盈亏，避免靠表情推断当天赚亏
+    const moodRaw = (shareShowDay ? rawText('#dayPnl') : rawText('#floatPnl')).trim();
+    moodUp = !!moodRaw && !moodRaw.startsWith('-');
   } else {
     moodUp = (etfBoard?.ratio || 0) >= 1.12 || (etfBoard?.weighted_change || 0) >= 0;
   }
@@ -1767,31 +2236,38 @@ function drawShareCard(kind) {
   if (subtitle) scText(ctx, subtitle, 58, 262, 17, MUTED, '600');
   if (subnote) scText(ctx, subnote, 58, 286, 13, MUTED, '500');
 
-  const boxW = 384, boxH = 92, boxGap = 16;
+  // 指标格：3 个时一行三列（隐藏当日盈亏后不留半格空白），否则两列
+  const boxGap = 16, boxH = 92;
+  const perRow = boxes.length === 3 ? 3 : 2;
+  const boxW = (W - 112 - boxGap * (perRow - 1)) / perRow;
+  const boxRows = Math.max(1, Math.ceil(boxes.length / perRow));
   let y = subnote ? 316 : subtitle ? 300 : 268;
-  if (isStock) {
+  if (kline) {
+    drawMiniKline(ctx, kline, 56, y, W - 112, 232, UP, DOWN);
+    y += 248;
+  } else if (isStock) {
     drawMiniTrend(ctx, trend, 56, y, W - 112, 196, heroColor);
     y += 212;
   }
   boxes.forEach((b, i) => {
-    const bx = 56 + (i % 2) * (boxW + boxGap);
-    const by = y + Math.floor(i / 2) * (boxH + boxGap);
+    const bx = 56 + (i % perRow) * (boxW + boxGap);
+    const by = y + Math.floor(i / perRow) * (boxH + boxGap);
     ctx.fillStyle = 'rgba(255,255,255,.045)';
     scRound(ctx, bx, by, boxW, boxH, 12); ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1; ctx.stroke();
     scText(ctx, b[0], bx + 16, by + 28, 13, MUTED, '500');
     scText(ctx, b[1], bx + 16, by + 66, 23, b[2], '700');
   });
-  y += boxH * 2 + boxGap + 28;
+  y += boxH * boxRows + boxGap + 28;
 
   scText(ctx, section, 56, y, 16, MUTED, '600');
   y += 18;
   ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(56, y); ctx.lineTo(W - 56, y); ctx.stroke();
-  const rowGap = isStock ? 46 : kind === 'etf' ? 64 : 58;
+  const rowGap = kind === 'kline' ? 68 : isStock ? 46 : kind === 'etf' ? 64 : 58;
   rows.forEach((r, i) => {
     const ry = y + 38 + i * rowGap;
-    if (kind === 'etf' && r[3]) {
+    if ((kind === 'etf' || kind === 'kline') && r[3]) {
       scText(ctx, r[0], 56, ry, 18, INK, '600');
       scText(ctx, r[3], 56, ry + 20, 13, MUTED, '500');
       scText(ctx, r[1], W - 56, ry + 3, 21, r[2], '700', 'right');
@@ -1815,7 +2291,7 @@ function drawShareCard(kind) {
 }
 
 function shareContextOf(kind) {
-  if (kind === 'stock_quotes' || kind === 'stock') return 'stock';
+  if (kind === 'stock_quotes' || kind === 'stock' || kind === 'kline') return 'stock';
   if (kind === 'etf') return 'etf';
   return 'portfolio';
 }
@@ -1823,18 +2299,21 @@ function shareTitleOf(kind) {
   if (kind === 'etf') return '分享 · 国家队动向';
   if (kind === 'stock') return '分享 · 个股（含持仓）';
   if (kind === 'stock_quotes') return '分享 · 个股行情';
+  if (kind === 'kline') return '分享 · K 线';
   if (kind === 'quotes') return '分享 · 仅行情';
   return '分享 · 持仓快照';
 }
 function applyShareContentUI(kind) {
   const ctx = shareContextOf(kind);
   const contentRow = $('#shareContentRow');
-  // ETF 与临时预览（未加自选、无持仓）不显示「含持仓 / 仅行情」切换
-  const hideContentRow = ctx === 'etf' || (ctx === 'stock' && !!state.chartStock?._preview);
+  // ETF 不显示内容切换；个股预览（未加自选、无持仓）仍可切「仅行情 / K线」，只是没有「含持仓」
+  const isPreview = ctx === 'stock' && !!state.chartStock?._preview;
+  const hideContentRow = ctx === 'etf';
   if (contentRow) contentRow.style.display = hideContentRow ? 'none' : '';
-  // 两个选项按上下文切换文案：持仓↔仅行情；个股含持仓↔个股纯行情
+  // 选项按上下文切换：持仓↔仅行情；个股含持仓↔个股纯行情↔K线
   const segs = $$('#shareContentSeg .seg');
   if (segs[0]) {
+    segs[0].hidden = isPreview;  // 预览股没有持仓，隐藏「含持仓」
     segs[0].dataset.value = ctx === 'stock' ? 'stock' : 'portfolio';
     segs[0].textContent = ctx === 'stock' ? '含持仓' : '持仓';
   }
@@ -1842,26 +2321,50 @@ function applyShareContentUI(kind) {
     segs[1].dataset.value = ctx === 'stock' ? 'stock_quotes' : 'quotes';
     segs[1].textContent = '仅行情';
   }
+  // K 线选项只在个股上下文可用
+  if (segs[2]) segs[2].hidden = ctx !== 'stock';
   const activeVal = (ctx === 'stock')
-    ? (kind === 'stock' ? 'stock' : 'stock_quotes')
+    ? (kind === 'stock' ? 'stock' : kind === 'kline' ? 'kline' : 'stock_quotes')
     : (kind === 'quotes' ? 'quotes' : 'portfolio');
   segs.forEach(s => s.classList.toggle('active', s.dataset.value === activeVal));
   const privacyRow = $('#sharePrivacyRow');
-  // 纯行情卡片不含任何持仓金额，隐私打码开关无意义，自动隐藏
-  const pure = kind === 'quotes' || kind === 'stock_quotes';
+  // 纯行情 / K 线卡片不含持仓金额，隐私打码开关无意义，自动隐藏
+  const pure = kind === 'quotes' || kind === 'stock_quotes' || kind === 'kline';
   if (privacyRow) privacyRow.style.display = pure || ctx === 'etf' ? 'none' : '';
+  // K 线区间选择器只在 K 线分享时出现
+  const rangeRow = $('#shareRangeRow');
+  if (rangeRow) rangeRow.hidden = kind !== 'kline';
+  $$('#shareRangeSeg .seg').forEach(seg => seg.classList.toggle('active', seg.dataset.value === chartRange));
+  // 持仓自定义只在「持仓」模式下出现：仅行情没有盈亏与持仓可谈
+  const detailRow = $('#shareDetailRow');
+  if (detailRow) detailRow.style.display = activeVal === 'portfolio' ? '' : 'none';
+  $$('#shareDetailSeg .seg').forEach(seg => {
+    const on = seg.dataset.flag === 'day' ? shareShowDay : shareShowHoldings;
+    seg.classList.toggle('active', on);
+  });
   const modalTitle = $('#shareModalTitle');
   if (modalTitle) modalTitle.textContent = shareTitleOf(kind);
 }
 
-function openShareCard(kind) {
+async function openShareCard(kind) {
   if (kind === 'etf' && !etfBoard) { toast('ETF 看板还没加载好，稍等一下喵'); return; }
-  if ((kind === 'stock' || kind === 'stock_quotes') && !state.chartStock) { return; }
-  if ((kind === 'stock' || kind === 'stock_quotes') && !(state.chartStock.price > 0)) {
+  const isStockCtx = kind === 'stock' || kind === 'stock_quotes' || kind === 'kline';
+  if (isStockCtx && !state.chartStock) return;
+  // 预览股无持仓，含持仓选项不可用，回退到纯行情
+  if (kind === 'stock' && state.chartStock?._preview) kind = 'stock_quotes';
+  if (isStockCtx && !(state.chartStock.price > 0)) {
     toast('行情加载中，请稍候…');
     return;
   }
-  if (kind === 'stock' || kind === 'stock_quotes') closeModal('chartModal');
+  // K 线分享：若数据未就绪，先拉一次（按当前周期）
+  if (kind === 'kline' && !(chartKline && chartKline.candles && chartKline.candles.length)) {
+    await loadKline(state.chartStock, chartPeriod);
+    if (!(chartKline && chartKline.candles && chartKline.candles.length)) {
+      toast('K 线还没加载好，稍等一下喵');
+      return;
+    }
+  }
+  if (isStockCtx) closeModal('chartModal');
   // 个股入口默认走纯行情（不含持仓金额、无需打码）
   shareKind = kind === 'stock' ? 'stock_quotes' : kind;
   sharePrivate = privacyHidden;
@@ -1878,14 +2381,25 @@ $('#shareStockBtn')?.addEventListener('click', () => openShareCard('stock'));
 $('#shareCopyTextBtn')?.addEventListener('click', () => {
   if (shareKind === 'etf') shareEtf();
   else if (shareKind === 'stock') shareStock(state.chartStock);
+  else if (shareKind === 'kline') shareKline(state.chartStock, chartKline);
   else if (shareKind === 'stock_quotes') shareStockQuote(state.chartStock);
   else if (shareKind === 'quotes') shareQuotes();
   else sharePortfolio();
 });
-// 分享内容切换：持仓 ↔ 仅行情（含纯个股行情），隐私行随类型自动显隐
-$$('#shareContentSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+// 分享内容切换：持仓 ↔ 仅行情 / 含持仓 ↔ 纯行情 ↔ K 线，隐私行随类型自动显隐
+$$('#shareContentSeg .seg').forEach(seg => seg.addEventListener('click', async () => {
   const val = seg.dataset.value;
-  if (!['portfolio', 'quotes', 'stock', 'stock_quotes'].includes(val)) return;
+  if (!['portfolio', 'quotes', 'stock', 'stock_quotes', 'kline'].includes(val)) return;
+  // 预览股没有持仓，不允许切到「含持仓」
+  if (val === 'stock' && state.chartStock?._preview) return;
+  // 切到 K 线时若数据未就绪先补拉
+  if (val === 'kline' && !(chartKline && chartKline.candles && chartKline.candles.length)) {
+    await loadKline(state.chartStock, chartPeriod);
+    if (!(chartKline && chartKline.candles && chartKline.candles.length)) {
+      toast('K 线还没加载好，稍等一下喵');
+      return;
+    }
+  }
   shareKind = val;
   applyShareContentUI(shareKind);
   drawShareCard(shareKind);
@@ -1904,6 +2418,26 @@ $$('#sharePrivacySeg .seg').forEach(seg => seg.addEventListener('click', () => {
   // 卡片实时重绘；分享文字在点击复制时也会读取同一开关
   drawShareCard(shareKind);
   toast(sharePrivate ? '分享内容已隐藏金额' : '分享内容显示金额');
+}));
+// 分享卡的 K 线区间切换：与图表共用 chartRange，即时裁剪重绘
+$$('#shareRangeSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const val = seg.dataset.value;
+  if (!['30', '60', '120', 'all'].includes(val)) return;
+  chartRange = val;
+  if (chartKlineAll) chartKline = sliceKline(chartKlineAll, chartRange);
+  $$('#shareRangeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === chartRange));
+  $$('#chartRangeSeg .seg').forEach(s => s.classList.toggle('active', s.dataset.value === chartRange));
+  drawShareCard(shareKind);
+}));
+
+// 持仓内容开关：当日盈亏 / 持仓个股；卡片、文字导出同时生效
+$$('#shareDetailSeg .seg').forEach(seg => seg.addEventListener('click', () => {
+  const flag = seg.dataset.flag;
+  if (flag === 'day') shareShowDay = !shareShowDay;
+  else if (flag === 'holdings') shareShowHoldings = !shareShowHoldings;
+  else return;
+  seg.classList.toggle('active', flag === 'day' ? shareShowDay : shareShowHoldings);
+  drawShareCard(shareKind);
 }));
 $('#shareCopyImageBtn')?.addEventListener('click', async () => {
   try {
